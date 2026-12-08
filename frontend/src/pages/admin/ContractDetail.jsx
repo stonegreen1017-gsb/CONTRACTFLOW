@@ -1,0 +1,466 @@
+import { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { api } from '../../api/client.js';
+import {
+  Button,
+  Card,
+  EmptyState,
+  ErrorText,
+  Field,
+  Input,
+  Modal,
+  ProgressBar,
+  Spinner,
+  StatusBadge,
+  Textarea,
+} from '../../components/ui.jsx';
+import { formatDate, isOverdue } from '../../lib/format.js';
+
+const emptyTask = { title: '', description: '', dueDate: '', assigneeIds: [] };
+
+export default function ContractDetail() {
+  const { id } = useParams();
+
+  const [detail, setDetail] = useState(null);
+  const [workers, setWorkers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const [taskModal, setTaskModal] = useState(false);
+  const [editingTask, setEditingTask] = useState(null);
+  const [taskForm, setTaskForm] = useState(emptyTask);
+  const [taskError, setTaskError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const [assignModal, setAssignModal] = useState(false);
+  const [assignForm, setAssignForm] = useState([]);
+  const [assignError, setAssignError] = useState('');
+  const [assignSaving, setAssignSaving] = useState(false);
+  const [closing, setClosing] = useState(false);
+
+  async function load() {
+    setLoading(true);
+    try {
+      const data = await api(`/contracts/${id}`);
+      setDetail(data);
+      setError('');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    load();
+    api('/users?role=worker')
+      .then((d) => setWorkers(d.users))
+      .catch(() => setWorkers([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+
+  function openCreateTask() {
+    setEditingTask(null);
+    setTaskForm(emptyTask);
+    setTaskError('');
+    setTaskModal(true);
+  }
+
+  function openEditTask(task) {
+    setEditingTask(task);
+    setTaskForm({
+      title: task.title,
+      description: task.description || '',
+      dueDate: task.dueDate || '',
+      assigneeIds: task.assignees.map((a) => a.userId),
+    });
+    setTaskError('');
+    setTaskModal(true);
+  }
+
+  function toggleAssignee(userId) {
+    setTaskForm((f) => ({
+      ...f,
+      assigneeIds: f.assigneeIds.includes(userId)
+        ? f.assigneeIds.filter((x) => x !== userId)
+        : [...f.assigneeIds, userId],
+    }));
+  }
+
+  async function handleSaveTask(e) {
+    e.preventDefault();
+    setSaving(true);
+    setTaskError('');
+    try {
+      const payload = {
+        title: taskForm.title,
+        description: taskForm.description || null,
+        dueDate: taskForm.dueDate || null,
+      };
+      if (editingTask) {
+        await api(`/tasks/${editingTask.id}`, { method: 'PATCH', body: payload });
+        const res = await api(`/tasks/${editingTask.id}/assignments`, {
+          method: 'PUT',
+          body: { userIds: taskForm.assigneeIds },
+        });
+        setDetail(res);
+      } else {
+        const res = await api(`/contracts/${id}/tasks`, {
+          method: 'POST',
+          body: { ...payload, assigneeIds: taskForm.assigneeIds },
+        });
+        setDetail(res);
+      }
+      setTaskModal(false);
+    } catch (err) {
+      setTaskError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteTask(task) {
+    if (!window.confirm(`Delete task "${task.title}"?`)) return;
+    try {
+      const res = await api(`/tasks/${task.id}`, { method: 'DELETE' });
+      setDetail(res);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  function openAssignEdit() {
+    setAssignForm(detail.assignees.map((a) => a.userId));
+    setAssignError('');
+    setAssignModal(true);
+  }
+
+  function toggleAssign(userId) {
+    setAssignForm((ids) =>
+      ids.includes(userId) ? ids.filter((x) => x !== userId) : [...ids, userId]
+    );
+  }
+
+  async function setClosed(closed) {
+    const verb = closed ? 'close' : 'reopen';
+    const question = closed
+      ? 'Close this contract? The assigned workers will be told it is closed.'
+      : 'Reopen this contract? Its status will follow the tasks again.';
+    if (!window.confirm(question)) return;
+    setClosing(true);
+    setError('');
+    try {
+      const res = await api(`/contracts/${id}/${verb}`, { method: 'POST' });
+      setDetail(res);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setClosing(false);
+    }
+  }
+
+  async function saveAssignments(e) {
+    e.preventDefault();
+    setAssignSaving(true);
+    setAssignError('');
+    try {
+      const res = await api(`/contracts/${id}/assignments`, {
+        method: 'PUT',
+        body: { userIds: assignForm },
+      });
+      setDetail(res);
+      setAssignModal(false);
+    } catch (err) {
+      setAssignError(err.message);
+    } finally {
+      setAssignSaving(false);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="flex justify-center py-10 text-slate-400">
+        <Spinner className="h-7 w-7" />
+      </div>
+    );
+  }
+  if (error) return <ErrorText>{error}</ErrorText>;
+  if (!detail) return null;
+
+  const { contract, tasks, feedback, assignees } = detail;
+
+  return (
+    <div className="space-y-4">
+      <Link to="/admin/contracts" className="text-sm font-medium text-slate-500 hover:text-slate-900">
+        ← All contracts
+      </Link>
+
+      <Card className="space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-lg font-semibold text-slate-900">{contract.title}</h1>
+            <p className="text-sm text-slate-500">{contract.clientName}</p>
+          </div>
+          <StatusBadge status={contract.status} />
+        </div>
+
+        {contract.description && <p className="text-sm text-slate-600">{contract.description}</p>}
+
+        <div className="flex items-center justify-between text-xs text-slate-500">
+          <span>
+            {formatDate(contract.startDate)} → {formatDate(contract.dueDate)}
+          </span>
+          <span>
+            {contract.progress.completed}/{contract.progress.total} tasks · {contract.progress.percent}%
+          </span>
+        </div>
+        <ProgressBar percent={contract.progress.percent} />
+
+        <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
+          <span className="text-xs text-slate-500">
+            {contract.manuallyClosed
+              ? 'Closed by the office'
+              : 'Status follows the tasks automatically'}
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setClosed(!contract.manuallyClosed)}
+            disabled={closing}
+          >
+            {closing ? (
+              <Spinner className="h-4 w-4" />
+            ) : contract.manuallyClosed ? (
+              'Reopen contract'
+            ) : (
+              'Close contract'
+            )}
+          </Button>
+        </div>
+
+        <div className="space-y-2 border-t border-slate-100 pt-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">Assigned workers</span>
+            <Button variant="ghost" size="sm" onClick={openAssignEdit}>
+              Edit assignment
+            </Button>
+          </div>
+          {assignees.length === 0 ? (
+            <p className="text-xs italic text-slate-400">No workers assigned yet</p>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              {assignees.map((a) => (
+                <span
+                  key={a.userId}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs ring-1 ${
+                    a.isAccepted
+                      ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                      : 'bg-amber-50 text-amber-700 ring-amber-200'
+                  }`}
+                >
+                  {a.isAccepted ? '✓' : '○'} {a.name}
+                  <span className="text-[10px] font-normal opacity-80">
+                    {a.isAccepted ? 'accepted' : 'pending'}
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </Card>
+
+      <div className="flex items-center justify-between">
+        <h2 className="text-base font-semibold text-slate-900">Tasks ({tasks.length})</h2>
+        <Button size="sm" onClick={openCreateTask}>
+          + Add task
+        </Button>
+      </div>
+
+      {tasks.length === 0 ? (
+        <EmptyState
+          title="No tasks yet"
+          description="Break this contract into checklist tasks and assign them to workers."
+          action={<Button onClick={openCreateTask}>+ Add task</Button>}
+        />
+      ) : (
+        <div className="grid gap-3 lg:grid-cols-2">
+          {tasks.map((task) => {
+            const overdue = isOverdue(task.dueDate, task.status === 'completed');
+            return (
+              <Card key={task.id} className={`space-y-2 ${overdue ? 'ring-red-300' : ''}`}>
+                <div className="flex items-start justify-between gap-3">
+                  <p className="text-sm font-semibold text-slate-900">{task.title}</p>
+                  <StatusBadge status={task.status} />
+                </div>
+                {task.description && <p className="text-sm text-slate-600">{task.description}</p>}
+                <p className={`text-xs ${overdue ? 'font-medium text-red-600' : 'text-slate-500'}`}>
+                  Due {formatDate(task.dueDate)}
+                </p>
+
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {task.assignees.length === 0 ? (
+                    <span className="text-xs italic text-slate-400">Unassigned</span>
+                  ) : (
+                    task.assignees.map((a) => (
+                      <span
+                        key={a.assignmentId}
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs ring-1 ${
+                          a.isCompleted
+                            ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                            : 'bg-slate-50 text-slate-600 ring-slate-200'
+                        }`}
+                      >
+                        {a.isCompleted ? '✓' : '○'} {a.name}
+                      </span>
+                    ))
+                  )}
+                </div>
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button variant="ghost" size="sm" onClick={() => openEditTask(task)}>
+                    Edit / assign
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-red-600 hover:bg-red-50"
+                    onClick={() => handleDeleteTask(task)}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      <h2 className="pt-2 text-base font-semibold text-slate-900">Feedback & notes</h2>
+      {feedback.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-slate-300 bg-white/50 px-4 py-6 text-center text-sm text-slate-500">
+          No feedback submitted yet. Worker notes will appear here.
+        </p>
+      ) : (
+        <div className="grid gap-2 lg:grid-cols-2">
+          {feedback.map((f) => (
+            <Card key={f.id} className="space-y-1">
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span className="font-medium text-slate-700">{f.authorName}</span>
+                <span>{formatDate(f.createdAt)}</span>
+              </div>
+              <p className="text-sm text-slate-700">{f.message}</p>
+              {f.taskId && <p className="text-xs text-slate-400">on a task</p>}
+            </Card>
+          ))}
+        </div>
+      )}
+
+      <Modal
+        open={taskModal}
+        title={editingTask ? 'Edit task' : 'New task'}
+        onClose={() => setTaskModal(false)}
+      >
+        <form onSubmit={handleSaveTask} className="space-y-4">
+          <Field label="Task title">
+            <Input
+              value={taskForm.title}
+              onChange={(e) => setTaskForm({ ...taskForm, title: e.target.value })}
+              placeholder="e.g. Measure and order materials"
+              required
+            />
+          </Field>
+          <Field label="Description">
+            <Textarea
+              value={taskForm.description}
+              onChange={(e) => setTaskForm({ ...taskForm, description: e.target.value })}
+              placeholder="Details, instructions..."
+            />
+          </Field>
+          <Field label="Due date">
+            <Input
+              type="date"
+              value={taskForm.dueDate}
+              onChange={(e) => setTaskForm({ ...taskForm, dueDate: e.target.value })}
+            />
+          </Field>
+
+          <div>
+            <span className="mb-2 block text-sm font-medium text-slate-700">Assign to workers</span>
+            {workers.length === 0 ? (
+              <p className="text-sm text-slate-500">No workers yet. Add workers first.</p>
+            ) : (
+              <div className="space-y-2">
+                {workers.map((w) => (
+                  <label
+                    key={w.id}
+                    className="flex cursor-pointer items-center gap-3 rounded-lg border border-slate-200 px-3 py-2.5 hover:bg-slate-50"
+                  >
+                    <input
+                      type="checkbox"
+                      className="h-5 w-5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                      checked={taskForm.assigneeIds.includes(w.id)}
+                      onChange={() => toggleAssignee(w.id)}
+                    />
+                    <span className="text-sm text-slate-800">{w.name}</span>
+                    <span className="ml-auto text-xs text-slate-400">{w.phone}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <ErrorText>{taskError}</ErrorText>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" variant="secondary" onClick={() => setTaskModal(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? <Spinner className="h-4 w-4" /> : editingTask ? 'Save task' : 'Add task'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={assignModal} title="Edit assigned workers" onClose={() => setAssignModal(false)}>
+        <form onSubmit={saveAssignments} className="space-y-4">
+          <p className="text-sm text-slate-500">
+            Workers you add here are notified on WhatsApp and can accept this contract.
+          </p>
+          {workers.length === 0 ? (
+            <p className="text-sm text-slate-500">No workers yet. Add workers first.</p>
+          ) : (
+            <div className="space-y-2">
+              {workers.map((w) => (
+                <label
+                  key={w.id}
+                  className="flex cursor-pointer items-center gap-3 rounded-lg border border-slate-200 px-3 py-2.5 hover:bg-slate-50"
+                >
+                  <input
+                    type="checkbox"
+                    className="h-5 w-5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                    checked={assignForm.includes(w.id)}
+                    onChange={() => toggleAssign(w.id)}
+                  />
+                  <span className="text-sm text-slate-800">{w.name}</span>
+                  <span className="ml-auto text-xs text-slate-400">{w.phone}</span>
+                </label>
+              ))}
+            </div>
+          )}
+
+          <ErrorText>{assignError}</ErrorText>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" variant="secondary" onClick={() => setAssignModal(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={assignSaving}>
+              {assignSaving ? <Spinner className="h-4 w-4" /> : 'Save workers'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}

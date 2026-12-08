@@ -1,0 +1,330 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { api } from '../../api/client.js';
+import {
+  Button,
+  Card,
+  EmptyState,
+  ErrorText,
+  Field,
+  Input,
+  Modal,
+  ProgressBar,
+  Select,
+  Spinner,
+  StatusBadge,
+  Textarea,
+} from '../../components/ui.jsx';
+import { formatDate, STATUS_OPTIONS, statusLabel, todayISO } from '../../lib/format.js';
+
+const emptyForm = {
+  clientName: '',
+  title: '',
+  description: '',
+  startDate: '',
+  dueDate: '',
+  assigneeIds: [],
+};
+
+export default function Contracts() {
+  const [contracts, setContracts] = useState([]);
+  const [workers, setWorkers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState(emptyForm);
+  const [formError, setFormError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  async function load() {
+    setLoading(true);
+    try {
+      const data = await api('/contracts');
+      setContracts(data.contracts);
+      setError('');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    load();
+    api('/users?role=worker')
+      .then((d) => setWorkers(d.users))
+      .catch(() => setWorkers([]));
+  }, []);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return contracts.filter((c) => {
+      const matchesSearch =
+        !q ||
+        c.title.toLowerCase().includes(q) ||
+        c.clientName.toLowerCase().includes(q);
+      const matchesStatus = statusFilter === 'all' || c.status === statusFilter;
+      return matchesSearch && matchesStatus;
+    });
+  }, [contracts, search, statusFilter]);
+
+  function openCreate() {
+    setEditing(null);
+    setForm({ ...emptyForm, startDate: todayISO() });
+    setFormError('');
+    setModalOpen(true);
+  }
+
+  function openEdit(contract) {
+    setEditing(contract);
+    setForm({
+      clientName: contract.clientName,
+      title: contract.title,
+      description: contract.description || '',
+      startDate: contract.startDate || '',
+      dueDate: contract.dueDate || '',
+      assigneeIds: contract.assigneeIds || [],
+    });
+    setFormError('');
+    setModalOpen(true);
+  }
+
+  function toggleAssignee(userId) {
+    setForm((f) => ({
+      ...f,
+      assigneeIds: f.assigneeIds.includes(userId)
+        ? f.assigneeIds.filter((x) => x !== userId)
+        : [...f.assigneeIds, userId],
+    }));
+  }
+
+  async function handleSave(e) {
+    e.preventDefault();
+    setSaving(true);
+    setFormError('');
+    try {
+      const payload = {
+        clientName: form.clientName,
+        title: form.title,
+        description: form.description || null,
+        startDate: form.startDate || null,
+        dueDate: form.dueDate || null,
+        assigneeIds: form.assigneeIds,
+      };
+      if (editing) {
+        await api(`/contracts/${editing.id}`, { method: 'PATCH', body: payload });
+      } else {
+        await api('/contracts', { method: 'POST', body: payload });
+      }
+      setModalOpen(false);
+      await load();
+    } catch (err) {
+      setFormError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDelete(contract) {
+    if (!window.confirm(`Delete "${contract.title}"? This also removes its tasks.`)) return;
+    try {
+      await api(`/contracts/${contract.id}`, { method: 'DELETE' });
+      await load();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold text-slate-900">Contracts</h1>
+          <p className="text-sm text-slate-500">{contracts.length} total</p>
+        </div>
+        <Button onClick={openCreate}>+ New contract</Button>
+      </div>
+
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Input
+          placeholder="Search title or client..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <Select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="sm:w-48"
+        >
+          <option value="all">All statuses</option>
+          {STATUS_OPTIONS.map((s) => (
+            <option key={s} value={s}>
+              {statusLabel(s)}
+            </option>
+          ))}
+        </Select>
+      </div>
+
+      <ErrorText>{error}</ErrorText>
+
+      {loading ? (
+        <div className="flex justify-center py-10 text-slate-400">
+          <Spinner className="h-7 w-7" />
+        </div>
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          title="No contracts yet"
+          description="Create your first contract to start assigning work."
+          action={<Button onClick={openCreate}>+ New contract</Button>}
+        />
+      ) : (
+        <div className="grid gap-3 lg:grid-cols-2">
+          {filtered.map((c) => (
+            <Card key={c.id} className="space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <Link
+                    to={`/admin/contracts/${c.id}`}
+                    className="block truncate text-base font-semibold text-slate-900 hover:underline"
+                  >
+                    {c.title}
+                  </Link>
+                  <p className="truncate text-sm text-slate-500">{c.clientName}</p>
+                </div>
+                <StatusBadge status={c.status} />
+              </div>
+
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span>Due {formatDate(c.dueDate)}</span>
+                <span>
+                  {c.progress.completed}/{c.progress.total} tasks · {c.progress.percent}%
+                </span>
+              </div>
+              <ProgressBar percent={c.progress.percent} />
+
+              {c.acceptance.total > 0 && (
+                <div className="flex justify-end">
+                  {c.acceptance.allAccepted ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200">
+                      ✓ Accepted by all {c.acceptance.total} worker{c.acceptance.total > 1 ? 's' : ''}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700 ring-1 ring-amber-200">
+                      {c.acceptance.accepted}/{c.acceptance.total} accepted
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <Link to={`/admin/contracts/${c.id}`}>
+                  <Button variant="secondary" size="sm">
+                    Open
+                  </Button>
+                </Link>
+                <Button variant="ghost" size="sm" onClick={() => openEdit(c)}>
+                  Edit
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => handleDelete(c)} className="text-red-600 hover:bg-red-50">
+                  Delete
+                </Button>
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      <Modal
+        open={modalOpen}
+        title={editing ? 'Edit contract' : 'New contract'}
+        onClose={() => setModalOpen(false)}
+      >
+        <form onSubmit={handleSave} className="space-y-4">
+          <Field label="Client name">
+            <Input
+              value={form.clientName}
+              onChange={(e) => setForm({ ...form, clientName: e.target.value })}
+              placeholder="e.g. Acme Ltd."
+              required
+            />
+          </Field>
+          <Field label="Title">
+            <Input
+              value={form.title}
+              onChange={(e) => setForm({ ...form, title: e.target.value })}
+              placeholder="e.g. Office renovation"
+              required
+            />
+          </Field>
+          <Field label="Description">
+            <Textarea
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="Scope, notes..."
+            />
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Start date">
+              <Input
+                type="date"
+                value={form.startDate}
+                onChange={(e) => setForm({ ...form, startDate: e.target.value })}
+              />
+            </Field>
+            <Field label="Due date">
+              <Input
+                type="date"
+                value={form.dueDate}
+                onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
+              />
+            </Field>
+          </div>
+          <div>
+            <span className="mb-2 block text-sm font-medium text-slate-700">
+              Assign workers <span className="font-normal text-slate-400">(optional)</span>
+            </span>
+            {workers.length === 0 ? (
+              <p className="text-sm text-slate-500">No workers yet. Add workers first.</p>
+            ) : (
+              <div className="space-y-2">
+                {workers.map((w) => (
+                  <label
+                    key={w.id}
+                    className="flex cursor-pointer items-center gap-3 rounded-lg border border-slate-200 px-3 py-2.5 hover:bg-slate-50"
+                  >
+                    <input
+                      type="checkbox"
+                      className="h-5 w-5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                      checked={form.assigneeIds.includes(w.id)}
+                      onChange={() => toggleAssignee(w.id)}
+                    />
+                    <span className="text-sm text-slate-800">{w.name}</span>
+                    <span className="ml-auto text-xs text-slate-400">{w.phone}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+            <p className="mt-2 text-xs text-slate-500">
+              Assigned workers are notified on WhatsApp and can accept the work from their page.
+            </p>
+          </div>
+
+          <ErrorText>{formError}</ErrorText>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? <Spinner className="h-4 w-4" /> : editing ? 'Save changes' : 'Create contract'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}

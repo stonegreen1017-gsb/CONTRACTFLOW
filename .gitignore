@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Build output
+frontend/dist/
+
+# Local PostgreSQL data directory (never commit database files)
+.pgdata/
+
+# Environment files - keep secrets out of git, but ship the example
+.env
+.env.*
+!.env.example
+
+# Logs and scratch files
+*.log
+.sandbox_probe.txt
+
+# Freebuff project marker (local tooling, not part of the codebase)
+.freebuff/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

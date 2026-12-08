@@ -1,0 +1,517 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { query, withTransaction } from '../db/index.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
+import { csrfProtect } from '../middleware/csrf.js';
+import { asyncHandler, ApiError } from '../middleware/error.js';
+import {
+  EFFECTIVE_STATUS_SQL,
+  CONTRACT_STATUS_SQL,
+  serializeContract,
+  serializeTask,
+  toDateOnly,
+} from '../lib/serialize.js';
+import { refreshContractStatus, refreshTaskStatus } from '../lib/progress.js';
+import { notifyLater, isoDate } from '../lib/notifications.js';
+import { parseId } from '../lib/params.js';
+
+export const contractsRouter = Router();
+
+contractsRouter.use(requireAuth);
+
+const dateSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the format YYYY-MM-DD')
+  .nullish();
+
+const contractSchema = z.object({
+  clientName: z.string().trim().min(1, 'Client name is required'),
+  title: z.string().trim().min(1, 'Title is required'),
+  description: z.string().trim().nullish(),
+  startDate: dateSchema,
+  dueDate: dateSchema,
+  assigneeIds: z.array(z.number().int().positive()).optional(),
+});
+
+// True when the given worker is assigned this contract, either directly
+// (contract-level assignment) or through one of its tasks.
+async function workerHasContract(userId, contractId) {
+  const { rows } = await query(
+    `SELECT 1 FROM contract_assignments WHERE user_id = $1 AND contract_id = $2
+     UNION
+     SELECT 1 FROM task_assignments a
+       JOIN tasks t ON t.id = a.task_id
+      WHERE a.user_id = $1 AND t.contract_id = $2
+     LIMIT 1`,
+    [userId, contractId]
+  );
+  return rows.length > 0;
+}
+
+// Replaces a contract's worker list with `userIds` and returns the ids that
+// were newly added (so only they get a "you have been assigned" message).
+async function setContractAssignees(contractId, userIds) {
+  const { rows: existing } = await query(
+    'SELECT user_id FROM contract_assignments WHERE contract_id = $1',
+    [contractId]
+  );
+  const existingIds = existing.map((r) => r.user_id);
+  const toAdd = userIds.filter((id) => !existingIds.includes(id));
+  const toRemove = existingIds.filter((id) => !userIds.includes(id));
+
+  await withTransaction(async (client) => {
+    for (const userId of toRemove) {
+      await client.query(
+        'DELETE FROM contract_assignments WHERE contract_id = $1 AND user_id = $2',
+        [contractId, userId]
+      );
+    }
+    for (const userId of toAdd) {
+      await client.query(
+        `INSERT INTO contract_assignments (contract_id, user_id)
+         VALUES ($1, $2)
+         ON CONFLICT (contract_id, user_id) DO NOTHING`,
+        [contractId, userId]
+      );
+    }
+  });
+
+  return toAdd;
+}
+
+// Send the "assigned to a contract" WhatsApp message to the given workers.
+async function notifyAssignedWorkers(contract, userIds) {
+  for (const userId of userIds) {
+    notifyLater({
+      userId,
+      template: 'contract_assigned',
+      relatedType: 'contract',
+      relatedId: contract.id,
+      data: {
+        contractTitle: contract.title,
+        clientName: contract.clientName,
+        startDate: isoDate(contract.startDate),
+        dueDate: isoDate(contract.dueDate),
+      },
+    });
+  }
+}
+
+// Everyone who works on a contract: workers assigned to the contract itself
+// plus workers assigned to any of its tasks.
+async function notifyContractWorkers(contractId, contract, template, extra = {}) {
+  const { rows } = await query(
+    `SELECT DISTINCT user_id FROM (
+       SELECT user_id FROM contract_assignments WHERE contract_id = $1
+       UNION
+       SELECT a.user_id FROM task_assignments a
+         JOIN tasks t ON t.id = a.task_id
+        WHERE t.contract_id = $1
+     ) people`,
+    [contractId]
+  );
+  for (const { user_id: userId } of rows) {
+    notifyLater({
+      userId,
+      template,
+      relatedType: 'contract',
+      relatedId: contractId,
+      data: {
+        contractTitle: contract.title,
+        clientName: contract.clientName,
+        ...extra,
+      },
+    });
+  }
+}
+
+async function loadContractDetail(contractId) {
+  const { rows: cRows } = await query(
+    `SELECT c.*, u.name AS created_by_name,
+        COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id), 0)::int AS task_count,
+        COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id AND t.status = 'completed'), 0)::int AS completed_task_count,
+        COALESCE((SELECT COUNT(*) FROM contract_assignments ca WHERE ca.contract_id = c.id), 0)::int AS assignee_count,
+        COALESCE((SELECT COUNT(*) FROM contract_assignments ca WHERE ca.contract_id = c.id AND ca.accepted_at IS NOT NULL), 0)::int AS accepted_count,
+        COALESCE((SELECT array_agg(ca.user_id) FROM contract_assignments ca WHERE ca.contract_id = c.id), '{}') AS assignee_ids,
+        ${CONTRACT_STATUS_SQL('c')} AS effective_status
+       FROM contracts c
+       LEFT JOIN users u ON u.id = c.created_by
+      WHERE c.id = $1`,
+    [contractId]
+  );
+  const contract = cRows[0];
+  if (!contract) throw new ApiError(404, 'Contract not found');
+
+  const { rows: taskRows } = await query(
+    `SELECT t.*, ${EFFECTIVE_STATUS_SQL('t')} AS effective_status,
+        COALESCE(
+          json_agg(
+            json_build_object(
+              'assignmentId', a.id,
+              'userId', a.user_id,
+              'name', u.name,
+              'isCompleted', a.is_completed,
+              'completedAt', a.completed_at
+            ) ORDER BY u.name
+          ) FILTER (WHERE a.id IS NOT NULL),
+          '[]'
+        ) AS assignees
+       FROM tasks t
+       LEFT JOIN task_assignments a ON a.task_id = t.id
+       LEFT JOIN users u ON u.id = a.user_id
+      WHERE t.contract_id = $1
+      GROUP BY t.id
+      ORDER BY t.sort_order, t.id`,
+    [contractId]
+  );
+
+  const { rows: feedbackRows } = await query(
+    `SELECT f.id, f.task_id, f.message, f.created_at, u.id AS user_id, u.name AS author_name
+       FROM task_feedback f
+       JOIN users u ON u.id = f.user_id
+      WHERE f.contract_id = $1
+      ORDER BY f.created_at DESC`,
+    [contractId]
+  );
+
+  const { rows: assigneeRows } = await query(
+    `SELECT ca.user_id, ca.accepted_at, u.name
+       FROM contract_assignments ca
+       JOIN users u ON u.id = ca.user_id
+      WHERE ca.contract_id = $1
+      ORDER BY u.name`,
+    [contractId]
+  );
+
+  return {
+    contract: serializeContract(contract),
+    tasks: taskRows.map(serializeTask),
+    assignees: assigneeRows.map((a) => ({
+      userId: a.user_id,
+      name: a.name,
+      acceptedAt: a.accepted_at,
+      isAccepted: !!a.accepted_at,
+    })),
+    feedback: feedbackRows.map((f) => ({
+      id: f.id,
+      taskId: f.task_id,
+      message: f.message,
+      authorId: f.user_id,
+      authorName: f.author_name,
+      createdAt: f.created_at,
+    })),
+  };
+}
+
+// ------------------------------------------------------------------
+// List contracts. Admin sees all; a worker sees only contracts they
+// are assigned to (directly or via a task).
+// ------------------------------------------------------------------
+contractsRouter.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    const isAdmin = req.user.role === 'admin';
+    const params = [];
+    let where = '';
+    if (!isAdmin) {
+      params.push(req.user.id);
+      where = `WHERE c.id IN (
+        SELECT contract_id FROM contract_assignments WHERE user_id = $1
+        UNION
+        SELECT t.contract_id FROM tasks t
+        JOIN task_assignments a ON a.task_id = t.id
+        WHERE a.user_id = $1)`;
+    }
+
+    const { rows } = await query(
+      `SELECT c.*, u.name AS created_by_name,
+          COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id), 0)::int AS task_count,
+          COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id AND t.status = 'completed'), 0)::int AS completed_task_count,
+          COALESCE((SELECT COUNT(*) FROM contract_assignments ca WHERE ca.contract_id = c.id), 0)::int AS assignee_count,
+          COALESCE((SELECT COUNT(*) FROM contract_assignments ca WHERE ca.contract_id = c.id AND ca.accepted_at IS NOT NULL), 0)::int AS accepted_count,
+          COALESCE((SELECT array_agg(ca.user_id) FROM contract_assignments ca WHERE ca.contract_id = c.id), '{}') AS assignee_ids,
+          ${CONTRACT_STATUS_SQL('c')} AS effective_status
+         FROM contracts c
+         LEFT JOIN users u ON u.id = c.created_by
+         ${where}
+        ORDER BY c.due_date NULLS LAST, c.created_at DESC`,
+      params
+    );
+    res.json({ contracts: rows.map(serializeContract) });
+  })
+);
+
+// ------------------------------------------------------------------
+// Create a contract (admin only)
+// ------------------------------------------------------------------
+contractsRouter.post(
+  '/',
+  requireRole('admin'),
+  csrfProtect,
+  asyncHandler(async (req, res) => {
+    const body = contractSchema.parse(req.body);
+    const { rows } = await query(
+      `INSERT INTO contracts (client_name, title, description, start_date, due_date, status, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [
+        body.clientName,
+        body.title,
+        body.description || null,
+        body.startDate || null,
+        body.dueDate || null,
+        'pending',
+        req.user.id,
+      ]
+    );
+    const contractId = rows[0].id;
+    await refreshContractStatus(contractId, req.user.id);
+
+    // Optional: assign workers right away, and let them know.
+    const added = await setContractAssignees(contractId, body.assigneeIds || []);
+
+    const detail = await loadContractDetail(contractId);
+    notifyAssignedWorkers(detail.contract, added);
+    res.status(201).json(detail);
+  })
+);
+
+// ------------------------------------------------------------------
+// Contract detail (admin: any; worker: only if assigned)
+// ------------------------------------------------------------------
+contractsRouter.get(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, 'Contract');
+    if (req.user.role !== 'admin' && !(await workerHasContract(req.user.id, id))) {
+      throw new ApiError(403, 'This contract is not assigned to you');
+    }
+    res.json(await loadContractDetail(id));
+  })
+);
+
+// ------------------------------------------------------------------
+// Update a contract (admin only)
+// ------------------------------------------------------------------
+contractsRouter.patch(
+  '/:id',
+  requireRole('admin'),
+  csrfProtect,
+  asyncHandler(async (req, res) => {
+    const body = contractSchema.partial().parse(req.body);
+    const id = parseId(req.params.id, 'Contract');
+
+    const { rows: existingRows } = await query('SELECT * FROM contracts WHERE id = $1', [id]);
+    const existing = existingRows[0];
+    if (!existing) throw new ApiError(404, 'Contract not found');
+
+    const next = {
+      clientName: body.clientName ?? existing.client_name,
+      title: body.title ?? existing.title,
+      description: body.description === undefined ? existing.description : body.description || null,
+      startDate: body.startDate === undefined ? existing.start_date : body.startDate || null,
+      dueDate: body.dueDate === undefined ? existing.due_date : body.dueDate || null,
+    };
+
+    const changed =
+      next.clientName !== existing.client_name ||
+      next.title !== existing.title ||
+      (next.description ?? '') !== (existing.description ?? '') ||
+      toDateOnly(next.startDate) !== toDateOnly(existing.start_date) ||
+      toDateOnly(next.dueDate) !== toDateOnly(existing.due_date);
+
+    await query(
+      `UPDATE contracts
+          SET client_name = $2,
+              title = $3,
+              description = $4,
+              start_date = $5,
+              due_date = $6,
+              updated_at = now()
+        WHERE id = $1`,
+      [id, next.clientName, next.title, next.description, next.startDate, next.dueDate]
+    );
+    // Status is derived from the tasks and dates (or kept as closed by the boss).
+    await refreshContractStatus(id, req.user.id);
+
+    // Optional: update the assigned worker list (edit later).
+    let added = [];
+    if (body.assigneeIds !== undefined) {
+      added = await setContractAssignees(id, body.assigneeIds);
+    }
+
+    const detail = await loadContractDetail(id);
+    notifyAssignedWorkers(detail.contract, added);
+    if (changed) {
+      // Only mention a due date when one actually changed, otherwise the
+      // message would claim a new date for a title/description edit.
+      const dueDateChanged = toDateOnly(next.dueDate) !== toDateOnly(existing.due_date);
+      notifyContractWorkers(id, detail.contract, 'contract_updated', {
+        dueDate: dueDateChanged ? isoDate(detail.contract.dueDate) : null,
+      });
+    }
+    res.json(detail);
+  })
+);
+
+// ------------------------------------------------------------------
+// Close / reopen a contract (admin only). Closing pins the contract as
+// completed even if some tasks are still unticked - the usual case is the
+// client calling the job off. Reopening hands control back to task progress.
+// The workers on the contract are told either way.
+// ------------------------------------------------------------------
+contractsRouter.post(
+  '/:id/close',
+  requireRole('admin'),
+  csrfProtect,
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, 'Contract');
+    const { rows } = await query('SELECT id FROM contracts WHERE id = $1', [id]);
+    if (!rows[0]) throw new ApiError(404, 'Contract not found');
+
+    await query(
+      `UPDATE contracts
+          SET status_override = 'completed', updated_at = now()
+        WHERE id = $1`,
+      [id]
+    );
+    await refreshContractStatus(id, req.user.id);
+
+    const detail = await loadContractDetail(id);
+    notifyContractWorkers(id, detail.contract, 'contract_closed');
+    res.json(detail);
+  })
+);
+
+contractsRouter.post(
+  '/:id/reopen',
+  requireRole('admin'),
+  csrfProtect,
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, 'Contract');
+    const { rows } = await query('SELECT id FROM contracts WHERE id = $1', [id]);
+    if (!rows[0]) throw new ApiError(404, 'Contract not found');
+
+    await query(
+      `UPDATE contracts SET status_override = NULL, updated_at = now() WHERE id = $1`,
+      [id]
+    );
+    await refreshContractStatus(id, req.user.id);
+
+    const detail = await loadContractDetail(id);
+    notifyContractWorkers(id, detail.contract, 'contract_reopened', {
+      dueDate: isoDate(detail.contract.dueDate),
+    });
+    res.json(detail);
+  })
+);
+
+// ------------------------------------------------------------------
+// Replace the workers assigned to a contract (admin only). Newly added
+// workers get a WhatsApp "you have been assigned" message.
+// ------------------------------------------------------------------
+const assigneesSchema = z.object({
+  userIds: z.array(z.number().int().positive()).default([]),
+});
+
+contractsRouter.put(
+  '/:id/assignments',
+  requireRole('admin'),
+  csrfProtect,
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, 'Contract');
+    const { userIds } = assigneesSchema.parse(req.body);
+
+    const { rows } = await query('SELECT id FROM contracts WHERE id = $1', [id]);
+    if (!rows[0]) throw new ApiError(404, 'Contract not found');
+
+    const added = await setContractAssignees(id, userIds);
+    const detail = await loadContractDetail(id);
+    notifyAssignedWorkers(detail.contract, added);
+    res.json(detail);
+  })
+);
+
+// ------------------------------------------------------------------
+// Delete a contract (admin only) - cascades to tasks/assignments/feedback
+// ------------------------------------------------------------------
+contractsRouter.delete(
+  '/:id',
+  requireRole('admin'),
+  csrfProtect,
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, 'Contract');
+    const { rowCount } = await query('DELETE FROM contracts WHERE id = $1', [id]);
+    if (!rowCount) throw new ApiError(404, 'Contract not found');
+    res.json({ ok: true });
+  })
+);
+
+// ------------------------------------------------------------------
+// Add a task to a contract (admin only), optionally assigning workers.
+// ------------------------------------------------------------------
+const taskCreateSchema = z.object({
+  title: z.string().trim().min(1, 'Task title is required'),
+  description: z.string().trim().nullish(),
+  dueDate: dateSchema,
+  sortOrder: z.number().int().optional(),
+  assigneeIds: z.array(z.number().int().positive()).default([]),
+});
+
+contractsRouter.post(
+  '/:id/tasks',
+  requireRole('admin'),
+  csrfProtect,
+  asyncHandler(async (req, res) => {
+    const contractId = parseId(req.params.id, 'Contract');
+    const body = taskCreateSchema.parse(req.body);
+
+    const { rows: cRows } = await query('SELECT id FROM contracts WHERE id = $1', [contractId]);
+    if (!cRows[0]) throw new ApiError(404, 'Contract not found');
+
+    const task = await withTransaction(async (client) => {
+      const { rows } = await client.query(
+        `INSERT INTO tasks (contract_id, title, description, due_date, sort_order)
+         VALUES ($1, $2, $3, $4, COALESCE($5, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM tasks WHERE contract_id = $1)))
+         RETURNING *`,
+        [contractId, body.title, body.description || null, body.dueDate || null, body.sortOrder ?? null]
+      );
+      const created = rows[0];
+
+      for (const userId of body.assigneeIds) {
+        await client.query(
+          `INSERT INTO task_assignments (task_id, user_id)
+           VALUES ($1, $2)
+           ON CONFLICT (task_id, user_id) DO NOTHING`,
+          [created.id, userId]
+        );
+      }
+      return created;
+    });
+
+    await refreshTaskStatus(task.id);
+    await refreshContractStatus(contractId, req.user.id);
+    const detail = await loadContractDetail(contractId);
+
+    // Notify each assigned worker on WhatsApp.
+    for (const userId of body.assigneeIds) {
+      notifyLater({
+        userId,
+        template: 'task_assigned',
+        relatedType: 'task',
+        relatedId: task.id,
+        data: {
+          taskTitle: task.title,
+          contractTitle: detail.contract.title,
+          clientName: detail.contract.clientName,
+          dueDate: isoDate(body.dueDate),
+        },
+      });
+    }
+
+    res.status(201).json(detail);
+  })
+);
+
+export { loadContractDetail };
