@@ -31,6 +31,9 @@ const contractSchema = z.object({
   description: z.string().trim().nullish(),
   startDate: dateSchema,
   dueDate: dateSchema,
+  // The day the boss planned for the assigned workers. This is what the
+  // calendar shows; it is independent of the contract's start / due dates.
+  scheduledDate: dateSchema,
   assigneeIds: z.array(z.number().int().positive()).optional(),
 });
 
@@ -51,7 +54,8 @@ async function workerHasContract(userId, contractId) {
 
 // Replaces a contract's worker list with `userIds` and returns the ids that
 // were newly added (so only they get a "you have been assigned" message).
-async function setContractAssignees(contractId, userIds) {
+// `scheduledDate`: undefined leaves existing dates alone, null clears them.
+async function setContractAssignees(contractId, userIds, scheduledDate) {
   const { rows: existing } = await query(
     'SELECT user_id FROM contract_assignments WHERE contract_id = $1',
     [contractId]
@@ -69,10 +73,19 @@ async function setContractAssignees(contractId, userIds) {
     }
     for (const userId of toAdd) {
       await client.query(
-        `INSERT INTO contract_assignments (contract_id, user_id)
-         VALUES ($1, $2)
+        `INSERT INTO contract_assignments (contract_id, user_id, scheduled_date)
+         VALUES ($1, $2, $3)
          ON CONFLICT (contract_id, user_id) DO NOTHING`,
-        [contractId, userId]
+        [contractId, userId, scheduledDate ?? null]
+      );
+    }
+    // One day picked for this assignment applies to every worker on it.
+    if (scheduledDate !== undefined) {
+      await client.query(
+        `UPDATE contract_assignments
+            SET scheduled_date = $3
+          WHERE contract_id = $1 AND user_id = ANY($2::int[])`,
+        [contractId, userIds, scheduledDate ?? null]
       );
     }
   });
@@ -81,7 +94,7 @@ async function setContractAssignees(contractId, userIds) {
 }
 
 // Send the "assigned to a contract" WhatsApp message to the given workers.
-async function notifyAssignedWorkers(contract, userIds) {
+async function notifyAssignedWorkers(contract, userIds, scheduledDate) {
   for (const userId of userIds) {
     notifyLater({
       userId,
@@ -91,6 +104,7 @@ async function notifyAssignedWorkers(contract, userIds) {
       data: {
         contractTitle: contract.title,
         clientName: contract.clientName,
+        scheduledDate: isoDate(scheduledDate),
         startDate: isoDate(contract.startDate),
         dueDate: isoDate(contract.dueDate),
       },
@@ -176,7 +190,7 @@ async function loadContractDetail(contractId) {
   );
 
   const { rows: assigneeRows } = await query(
-    `SELECT ca.user_id, ca.accepted_at, u.name
+    `SELECT ca.user_id, ca.accepted_at, ca.scheduled_date, u.name
        FROM contract_assignments ca
        JOIN users u ON u.id = ca.user_id
       WHERE ca.contract_id = $1
@@ -192,6 +206,7 @@ async function loadContractDetail(contractId) {
       name: a.name,
       acceptedAt: a.accepted_at,
       isAccepted: !!a.accepted_at,
+      scheduledDate: a.scheduled_date || null,
     })),
     feedback: feedbackRows.map((f) => ({
       id: f.id,
@@ -269,10 +284,14 @@ contractsRouter.post(
     await refreshContractStatus(contractId, req.user.id);
 
     // Optional: assign workers right away, and let them know.
-    const added = await setContractAssignees(contractId, body.assigneeIds || []);
+    const added = await setContractAssignees(
+      contractId,
+      body.assigneeIds || [],
+      body.scheduledDate
+    );
 
     const detail = await loadContractDetail(contractId);
-    notifyAssignedWorkers(detail.contract, added);
+    notifyAssignedWorkers(detail.contract, added, body.scheduledDate);
     res.status(201).json(detail);
   })
 );
@@ -338,11 +357,17 @@ contractsRouter.patch(
     // Optional: update the assigned worker list (edit later).
     let added = [];
     if (body.assigneeIds !== undefined) {
-      added = await setContractAssignees(id, body.assigneeIds);
+      added = await setContractAssignees(id, body.assigneeIds, body.scheduledDate);
+    } else if (body.scheduledDate !== undefined) {
+      // Only the planned day changed: move every worker on this contract.
+      await query('UPDATE contract_assignments SET scheduled_date = $2 WHERE contract_id = $1', [
+        id,
+        body.scheduledDate || null,
+      ]);
     }
 
     const detail = await loadContractDetail(id);
-    notifyAssignedWorkers(detail.contract, added);
+    notifyAssignedWorkers(detail.contract, added, body.scheduledDate);
     if (changed) {
       // Only mention a due date when one actually changed, otherwise the
       // message would claim a new date for a title/description edit.
@@ -413,6 +438,7 @@ contractsRouter.post(
 // ------------------------------------------------------------------
 const assigneesSchema = z.object({
   userIds: z.array(z.number().int().positive()).default([]),
+  scheduledDate: dateSchema,
 });
 
 contractsRouter.put(
@@ -421,14 +447,14 @@ contractsRouter.put(
   csrfProtect,
   asyncHandler(async (req, res) => {
     const id = parseId(req.params.id, 'Contract');
-    const { userIds } = assigneesSchema.parse(req.body);
+    const { userIds, scheduledDate } = assigneesSchema.parse(req.body);
 
     const { rows } = await query('SELECT id FROM contracts WHERE id = $1', [id]);
     if (!rows[0]) throw new ApiError(404, 'Contract not found');
 
-    const added = await setContractAssignees(id, userIds);
+    const added = await setContractAssignees(id, userIds, scheduledDate);
     const detail = await loadContractDetail(id);
-    notifyAssignedWorkers(detail.contract, added);
+    notifyAssignedWorkers(detail.contract, added, scheduledDate);
     res.json(detail);
   })
 );

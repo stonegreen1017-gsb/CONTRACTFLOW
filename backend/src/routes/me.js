@@ -36,6 +36,7 @@ meRouter.get(
           c.id, c.client_name, c.title, c.description, c.start_date, c.due_date,
           ${CONTRACT_STATUS_SQL('c')} AS effective_status,
           ca.accepted_at,
+          ca.scheduled_date,
           (ca.id IS NOT NULL) AS is_contract_assigned,
           (SELECT COUNT(*) FROM tasks t
              JOIN task_assignments a ON a.task_id = t.id
@@ -74,6 +75,7 @@ meRouter.get(
       isContractAssigned: r.is_contract_assigned,
       accepted: !!r.accepted_at,
       acceptedAt: r.accepted_at,
+      scheduledDate: r.scheduled_date || null,
       myTasks: r.my_task_count,
       myDone: r.my_done_count,
       myOverdue: r.my_overdue_count,
@@ -112,7 +114,7 @@ async function assertAssigned(userId, contractId) {
   );
 
   const { rows: caRows } = await query(
-    `SELECT accepted_at FROM contract_assignments
+    `SELECT accepted_at, scheduled_date FROM contract_assignments
       WHERE contract_id = $1 AND user_id = $2`,
     [contractId, userId]
   );
@@ -123,6 +125,7 @@ async function assertAssigned(userId, contractId) {
 
   contract.is_contract_assigned = caRows.length > 0;
   contract.accepted_at = caRows[0]?.accepted_at ?? null;
+  contract.scheduled_date = caRows[0]?.scheduled_date ?? null;
   return contract;
 }
 
@@ -164,6 +167,7 @@ async function loadWorkerDetail(userId, contractId) {
       dueDate: contract.due_date,
       status: contract.effective_status,
       contractAssigned: contract.is_contract_assigned,
+      scheduledDate: contract.scheduled_date || null,
       manuallyClosed: !!contract.status_override,
       accepted: !!contract.accepted_at,
       acceptedAt: contract.accepted_at,

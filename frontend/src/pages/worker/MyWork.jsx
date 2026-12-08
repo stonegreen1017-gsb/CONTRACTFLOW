@@ -79,6 +79,12 @@ export default function MyWork() {
                   <StatusBadge status={c.status} />
                 </div>
 
+                {c.scheduledDate && (
+                  <p className="rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 ring-1 ring-indigo-200">
+                    Planned for {formatDate(c.scheduledDate)}
+                  </p>
+                )}
+
                 {c.myOverdue > 0 && (
                   <p className="rounded-lg bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 ring-1 ring-red-200">
                     {c.myOverdue} overdue task{c.myOverdue > 1 ? 's' : ''}

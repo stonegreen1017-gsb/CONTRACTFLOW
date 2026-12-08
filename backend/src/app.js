@@ -12,6 +12,7 @@ import { usersRouter } from './routes/users.js';
 import { contractsRouter } from './routes/contracts.js';
 import { tasksRouter } from './routes/tasks.js';
 import { dashboardRouter } from './routes/dashboard.js';
+import { calendarRouter } from './routes/calendar.js';
 import { notFound, errorHandler, asyncHandler } from './middleware/error.js';
 import { runDailyChecks } from './jobs/daily.js';
 
@@ -36,6 +37,7 @@ export function createApp() {
   app.use('/api/contracts', contractsRouter);
   app.use('/api/tasks', tasksRouter);
   app.use('/api/dashboard', dashboardRouter);
+  app.use('/api/calendar', calendarRouter);
 
   // External cron entry point, for hosts that sleep when idle (free tiers) or
   // when an external scheduler is preferred over the in-process 09:00 timer.

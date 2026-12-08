@@ -7,6 +7,7 @@ import Dashboard from './pages/admin/Dashboard.jsx';
 import Contracts from './pages/admin/Contracts.jsx';
 import ContractDetail from './pages/admin/ContractDetail.jsx';
 import Workers from './pages/admin/Workers.jsx';
+import Calendar from './pages/Calendar.jsx';
 import MyWork from './pages/worker/MyWork.jsx';
 import WorkDetail from './pages/worker/WorkDetail.jsx';
 
@@ -23,6 +24,7 @@ export default function App() {
       <Route element={<ProtectedRoute />}>
         <Route element={<Layout />}>
           <Route index element={<HomeRedirect />} />
+          <Route path="/calendar" element={<Calendar />} />
 
           <Route element={<RequireRole role="admin" redirectTo="/my-work" />}>
             <Route path="/admin/dashboard" element={<Dashboard />} />

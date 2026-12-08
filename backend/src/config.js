@@ -29,6 +29,27 @@ export const config = {
   // cannot fire. Leave blank to disable the endpoint entirely.
   cronSecret: process.env.CRON_SECRET || '',
 
+  // Plain SMS (for one-time sign-in codes). Reuses the Twilio account settings
+  // above; TWILIO_SMS_FROM is an SMS-capable sender, not a WhatsApp number.
+  sms: {
+    twilio: {
+      accountSid: process.env.TWILIO_ACCOUNT_SID || '',
+      authToken: process.env.TWILIO_AUTH_TOKEN || '',
+      from: process.env.TWILIO_SMS_FROM || '',
+    },
+  },
+
+  otp: {
+    ttlMinutes: parseInt(process.env.OTP_TTL_MINUTES || '10', 10),
+    maxAttempts: parseInt(process.env.OTP_MAX_ATTEMPTS || '5', 10),
+    // Minimum gap between two codes for the same number, in seconds.
+    resendSeconds: parseInt(process.env.OTP_RESEND_SECONDS || '30', 10),
+    // With no SMS/WhatsApp provider configured there is no way to deliver a
+    // code, so the API returns it in the response (and logs it) to keep the
+    // app usable. Set OTP_DEBUG=false to stop that once delivery works.
+    showCodeWhenUndelivered: process.env.OTP_DEBUG !== 'false',
+  },
+
   whatsapp: {
     provider: process.env.WHATSAPP_PROVIDER || '',
     twilio: {

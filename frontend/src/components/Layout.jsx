@@ -14,17 +14,22 @@ const ICONS = {
   contracts: <Icon path={<><path d="M8 3h8a2 2 0 012 2v14a2 2 0 01-2 2H8a2 2 0 01-2-2V5a2 2 0 012-2z" /><path d="M9 8h6M9 12h6M9 16h4" /></>} />,
   workers: <Icon path={<><circle cx="9" cy="8" r="3" /><path d="M3 20a6 6 0 0112 0" /><path d="M16 11a3 3 0 100-6M21 20a5 5 0 00-4-4.9" /></>} />,
   work: <Icon path={<><path d="M9 11l3 3 8-8" /><path d="M20 12v7a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h9" /></>} />,
+  calendar: <Icon path={<><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M8 2v4M16 2v4M3 10h18" /></>} />,
 };
 
 function navItems(role) {
   if (role === 'admin') {
     return [
       { to: '/admin/dashboard', label: 'Dashboard', icon: ICONS.dashboard },
+      { to: '/calendar', label: 'Calendar', icon: ICONS.calendar },
       { to: '/admin/contracts', label: 'Contracts', icon: ICONS.contracts },
       { to: '/admin/workers', label: 'Workers', icon: ICONS.workers },
     ];
   }
-  return [{ to: '/my-work', label: 'My Work', icon: ICONS.work }];
+  return [
+    { to: '/my-work', label: 'My Work', icon: ICONS.work },
+    { to: '/calendar', label: 'Calendar', icon: ICONS.calendar },
+  ];
 }
 
 const roleLabel = (role) => (role === 'admin' ? 'Admin' : 'Worker');

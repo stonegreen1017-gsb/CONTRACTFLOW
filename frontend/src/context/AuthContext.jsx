@@ -31,6 +31,24 @@ export function AuthProvider({ children }) {
     return data.user;
   }, []);
 
+  // ---- Worker sign-in by mobile code -------------------------------------
+  const requestCode = useCallback(
+    (phone, name) => api('/auth/otp/request', { method: 'POST', body: { phone, name } }),
+    []
+  );
+
+  const verifyCode = useCallback(async (phone, code) => {
+    const data = await api('/auth/otp/verify', { method: 'POST', body: { phone, code } });
+    if (data.user) setUser(data.user);
+    return data;
+  }, []);
+
+  const setPassword = useCallback(async (setupToken, password) => {
+    const data = await api('/auth/password', { method: 'POST', body: { setupToken, password } });
+    setUser(data.user);
+    return data.user;
+  }, []);
+
   const logout = useCallback(async () => {
     try {
       await api('/auth/logout', { method: 'POST' });
@@ -42,7 +60,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, logout, requestCode, verifyCode, setPassword }}>
       {children}
     </AuthContext.Provider>
   );

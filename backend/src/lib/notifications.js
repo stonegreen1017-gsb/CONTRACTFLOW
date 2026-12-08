@@ -18,6 +18,7 @@ import { config } from '../config.js';
 export const TEMPLATES = {
   contract_assigned: (p) =>
     `Hi ${p.workerName}, you have been assigned to the contract "${p.contractTitle}" for ${p.clientName}` +
+    `${p.scheduledDate ? `. Planned for ${p.scheduledDate}` : ''}` +
     `${p.startDate ? ` starting ${p.startDate}` : ''}${p.dueDate ? `, due ${p.dueDate}` : ''}. ` +
     `Open ContractFlow to view the details and accept the work. — ContractFlow`,
   contract_accepted: (p) =>
@@ -58,6 +59,13 @@ export function isoDate(value) {
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${d.getFullYear()}-${m}-${day}`;
+}
+
+// True when a WhatsApp provider is fully configured (used by the one-time
+// sign-in codes, which prefer WhatsApp over plain SMS).
+export function whatsappConfigured() {
+  const provider = activeProvider();
+  return !!provider && providerReady(provider);
 }
 
 function activeProvider() {

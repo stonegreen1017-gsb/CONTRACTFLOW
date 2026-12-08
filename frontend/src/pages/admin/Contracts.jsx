@@ -16,6 +16,7 @@ import {
   Textarea,
 } from '../../components/ui.jsx';
 import { formatDate, STATUS_OPTIONS, statusLabel, todayISO } from '../../lib/format.js';
+import { ScheduleConflicts } from '../../components/ScheduleConflicts.jsx';
 
 const emptyForm = {
   clientName: '',
@@ -23,6 +24,7 @@ const emptyForm = {
   description: '',
   startDate: '',
   dueDate: '',
+  scheduledDate: '',
   assigneeIds: [],
 };
 
@@ -87,6 +89,7 @@ export default function Contracts() {
       description: contract.description || '',
       startDate: contract.startDate || '',
       dueDate: contract.dueDate || '',
+      scheduledDate: contract.scheduledDate || '',
       assigneeIds: contract.assigneeIds || [],
     });
     setFormError('');
@@ -115,6 +118,9 @@ export default function Contracts() {
         dueDate: form.dueDate || null,
         assigneeIds: form.assigneeIds,
       };
+      // Only send the planned day when one was picked, so editing a contract
+      // never silently clears the dates already planned for its workers.
+      if (form.scheduledDate) payload.scheduledDate = form.scheduledDate;
       if (editing) {
         await api(`/contracts/${editing.id}`, { method: 'PATCH', body: payload });
       } else {
@@ -283,6 +289,16 @@ export default function Contracts() {
               />
             </Field>
           </div>
+          <Field
+            label="Work date for the crew"
+            hint="Optional — this day appears on the workers' calendar"
+          >
+            <Input
+              type="date"
+              value={form.scheduledDate}
+              onChange={(e) => setForm({ ...form, scheduledDate: e.target.value })}
+            />
+          </Field>
           <div>
             <span className="mb-2 block text-sm font-medium text-slate-700">
               Assign workers <span className="font-normal text-slate-400">(optional)</span>
@@ -311,6 +327,13 @@ export default function Contracts() {
             <p className="mt-2 text-xs text-slate-500">
               Assigned workers are notified on WhatsApp and can accept the work from their page.
             </p>
+            <div className="mt-2">
+              <ScheduleConflicts
+                date={form.scheduledDate}
+                userIds={form.assigneeIds}
+                excludeContractId={editing?.id}
+              />
+            </div>
           </div>
 
           <ErrorText>{formError}</ErrorText>

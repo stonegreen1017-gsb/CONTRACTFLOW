@@ -157,6 +157,12 @@ export default function WorkDetail() {
 
         {contract.description && <p className="text-sm text-slate-600">{contract.description}</p>}
 
+        {contract.scheduledDate && (
+          <p className="rounded-lg bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-700 ring-1 ring-indigo-200">
+            Planned for {formatDate(contract.scheduledDate)}
+          </p>
+        )}
+
         <div className="flex items-center justify-between text-xs text-slate-500">
           <span>
             {formatDate(contract.startDate)} → {formatDate(contract.dueDate)}

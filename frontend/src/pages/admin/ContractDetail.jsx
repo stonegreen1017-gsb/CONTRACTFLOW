@@ -15,6 +15,7 @@ import {
   Textarea,
 } from '../../components/ui.jsx';
 import { formatDate, isOverdue } from '../../lib/format.js';
+import { ScheduleConflicts } from '../../components/ScheduleConflicts.jsx';
 
 const emptyTask = { title: '', description: '', dueDate: '', assigneeIds: [] };
 
@@ -36,6 +37,7 @@ export default function ContractDetail() {
   const [assignForm, setAssignForm] = useState([]);
   const [assignError, setAssignError] = useState('');
   const [assignSaving, setAssignSaving] = useState(false);
+  const [assignDate, setAssignDate] = useState('');
   const [closing, setClosing] = useState(false);
 
   async function load() {
@@ -131,6 +133,7 @@ export default function ContractDetail() {
 
   function openAssignEdit() {
     setAssignForm(detail.assignees.map((a) => a.userId));
+    setAssignDate(detail.assignees[0]?.scheduledDate || '');
     setAssignError('');
     setAssignModal(true);
   }
@@ -166,7 +169,7 @@ export default function ContractDetail() {
     try {
       const res = await api(`/contracts/${id}/assignments`, {
         method: 'PUT',
-        body: { userIds: assignForm },
+        body: { userIds: assignForm, scheduledDate: assignDate || null },
       });
       setDetail(res);
       setAssignModal(false);
@@ -262,6 +265,11 @@ export default function ContractDetail() {
                   <span className="text-[10px] font-normal opacity-80">
                     {a.isAccepted ? 'accepted' : 'pending'}
                   </span>
+                  {a.scheduledDate && (
+                    <span className="text-[10px] font-semibold opacity-80">
+                      · {formatDate(a.scheduledDate)}
+                    </span>
+                  )}
                 </span>
               ))}
             </div>
@@ -422,11 +430,20 @@ export default function ContractDetail() {
         </form>
       </Modal>
 
-      <Modal open={assignModal} title="Edit assigned workers" onClose={() => setAssignModal(false)}>
+      <Modal open={assignModal} title="Plan & assign workers" onClose={() => setAssignModal(false)}>
         <form onSubmit={saveAssignments} className="space-y-4">
           <p className="text-sm text-slate-500">
-            Workers you add here are notified on WhatsApp and can accept this contract.
+            Pick the crew and the day they should do this job. The day shows on their calendar, and
+            new workers are told on WhatsApp.
           </p>
+
+          <Field label="Work date" hint="This day appears on the worker's calendar">
+            <Input
+              type="date"
+              value={assignDate}
+              onChange={(e) => setAssignDate(e.target.value)}
+            />
+          </Field>
           {workers.length === 0 ? (
             <p className="text-sm text-slate-500">No workers yet. Add workers first.</p>
           ) : (
@@ -448,6 +465,12 @@ export default function ContractDetail() {
               ))}
             </div>
           )}
+
+          <ScheduleConflicts
+            date={assignDate}
+            userIds={assignForm}
+            excludeContractId={detail?.contract?.id}
+          />
 
           <ErrorText>{assignError}</ErrorText>
 
