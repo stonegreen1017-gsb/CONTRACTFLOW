@@ -7,6 +7,7 @@ import Dashboard from './pages/admin/Dashboard.jsx';
 import Contracts from './pages/admin/Contracts.jsx';
 import ContractDetail from './pages/admin/ContractDetail.jsx';
 import Workers from './pages/admin/Workers.jsx';
+import Reports from './pages/admin/Reports.jsx';
 import Calendar from './pages/Calendar.jsx';
 import MyWork from './pages/worker/MyWork.jsx';
 import WorkDetail from './pages/worker/WorkDetail.jsx';
@@ -31,6 +32,7 @@ export default function App() {
             <Route path="/admin/contracts" element={<Contracts />} />
             <Route path="/admin/contracts/:id" element={<ContractDetail />} />
             <Route path="/admin/workers" element={<Workers />} />
+            <Route path="/admin/reports" element={<Reports />} />
           </Route>
 
           <Route element={<RequireRole role="worker" redirectTo="/admin/dashboard" />}>

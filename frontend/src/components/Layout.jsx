@@ -13,6 +13,7 @@ const ICONS = {
   dashboard: <Icon path={<><rect x="3" y="3" width="7" height="9" rx="1" /><rect x="14" y="3" width="7" height="5" rx="1" /><rect x="14" y="12" width="7" height="9" rx="1" /><rect x="3" y="16" width="7" height="5" rx="1" /></>} />,
   contracts: <Icon path={<><path d="M8 3h8a2 2 0 012 2v14a2 2 0 01-2 2H8a2 2 0 01-2-2V5a2 2 0 012-2z" /><path d="M9 8h6M9 12h6M9 16h4" /></>} />,
   workers: <Icon path={<><circle cx="9" cy="8" r="3" /><path d="M3 20a6 6 0 0112 0" /><path d="M16 11a3 3 0 100-6M21 20a5 5 0 00-4-4.9" /></>} />,
+  reports: <Icon path={<><path d="M4 3h14a2 2 0 012 2v12a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2z" /><path d="M9 9h6M9 12h6M4 15h4" /></>} />,
   work: <Icon path={<><path d="M9 11l3 3 8-8" /><path d="M20 12v7a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h9" /></>} />,
   calendar: <Icon path={<><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M8 2v4M16 2v4M3 10h18" /></>} />,
 };
@@ -23,6 +24,7 @@ function navItems(role) {
       { to: '/admin/dashboard', label: 'Dashboard', icon: ICONS.dashboard },
       { to: '/calendar', label: 'Calendar', icon: ICONS.calendar },
       { to: '/admin/contracts', label: 'Contracts', icon: ICONS.contracts },
+      { to: '/admin/reports', label: 'Reports', icon: ICONS.reports },
       { to: '/admin/workers', label: 'Workers', icon: ICONS.workers },
     ];
   }
