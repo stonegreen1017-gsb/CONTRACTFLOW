@@ -5,6 +5,7 @@ export function publicUser(u) {
   return {
     id: u.id,
     name: u.name,
+    username: u.username || null,
     email: u.email,
     phone: u.phone,
     countryCode: u.country_code,

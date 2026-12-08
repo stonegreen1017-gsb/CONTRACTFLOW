@@ -43,18 +43,32 @@ usersRouter.get(
   })
 );
 
+// Workers sign in with a short handle the office gives them. Keep it simple and
+// URL-safe; uniqueness is enforced case-insensitively by the database.
+const usernameField = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(3, 'Username must be at least 3 characters')
+  .max(32, 'Username is too long')
+  .regex(
+    /^[a-z0-9][a-z0-9._-]*$/,
+    'Use letters, numbers, dots, dashes or underscores only (starting with a letter or number)'
+  );
+
 const createSchema = z
   .object({
     name: z.string().trim().min(1, 'Name is required'),
+    username: usernameField.optional(),
     email: z.string().trim().email('Enter a valid email').nullish(),
     phone: z.string().trim().min(4, 'Enter a valid phone number').nullish(),
     countryCode: z.string().trim().min(1).max(6).default('+1'),
     password: z.string().min(8, 'Password must be at least 8 characters'),
     role: z.enum(['admin', 'worker']).default('worker'),
   })
-  .refine((v) => !!v.email || !!v.phone, {
-    message: 'An email or phone number is required',
-    path: ['phone'],
+  .refine((v) => v.role !== 'worker' || !!v.username, {
+    message: 'Workers sign in with a username — choose one for them',
+    path: ['username'],
   });
 
 // Create a worker (or another admin).
@@ -65,26 +79,36 @@ usersRouter.post(
     const phone = body.phone ? normalizePhone(body.phone, body.countryCode) : null;
     const passwordHash = await hashPassword(body.password);
 
-    const { rows } = await query(
-      `INSERT INTO users (name, email, phone, country_code, password_hash, role, is_active, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)
-       RETURNING *`,
-      [
-        body.name,
-        body.email || null,
-        phone,
-        body.countryCode,
-        passwordHash,
-        body.role,
-        req.user.id,
-      ]
-    );
+    let rows;
+    try {
+      ({ rows } = await query(
+        `INSERT INTO users (name, username, email, phone, country_code, password_hash, role, is_active, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, $8)
+         RETURNING *`,
+        [
+          body.name,
+          body.username || null,
+          body.email || null,
+          phone,
+          body.countryCode,
+          passwordHash,
+          body.role,
+          req.user.id,
+        ]
+      ));
+    } catch (err) {
+      if (err.code === '23505') {
+        throw new ApiError(409, 'That username, email or phone number is already in use');
+      }
+      throw err;
+    }
     res.status(201).json({ user: publicUser(rows[0]) });
   })
 );
 
 const updateSchema = z.object({
   name: z.string().trim().min(1).optional(),
+  username: usernameField.nullish(),
   email: z.string().trim().email().nullish(),
   phone: z.string().trim().min(4).nullish(),
   countryCode: z.string().trim().min(1).max(6).optional(),
@@ -112,27 +136,37 @@ usersRouter.patch(
           : null;
     const passwordHash = body.password ? await hashPassword(body.password) : existing.password_hash;
 
-    const { rows } = await query(
-      `UPDATE users
-          SET name = $2,
-              email = $3,
-              phone = $4,
-              country_code = $5,
-              password_hash = $6,
-              is_active = $7,
-              updated_at = now()
-        WHERE id = $1
-        RETURNING *`,
-      [
-        id,
-        body.name ?? existing.name,
-        body.email === undefined ? existing.email : body.email || null,
-        phone,
-        countryCode,
-        passwordHash,
-        body.isActive ?? existing.is_active,
-      ]
-    );
+    let rows;
+    try {
+      ({ rows } = await query(
+        `UPDATE users
+            SET name = $2,
+                username = $3,
+                email = $4,
+                phone = $5,
+                country_code = $6,
+                password_hash = $7,
+                is_active = $8,
+                updated_at = now()
+          WHERE id = $1
+          RETURNING *`,
+        [
+          id,
+          body.name ?? existing.name,
+          body.username === undefined ? existing.username : body.username || null,
+          body.email === undefined ? existing.email : body.email || null,
+          phone,
+          countryCode,
+          passwordHash,
+          body.isActive ?? existing.is_active,
+        ]
+      ));
+    } catch (err) {
+      if (err.code === '23505') {
+        throw new ApiError(409, 'That username, email or phone number is already in use');
+      }
+      throw err;
+    }
     res.json({ user: publicUser(rows[0]) });
   })
 );

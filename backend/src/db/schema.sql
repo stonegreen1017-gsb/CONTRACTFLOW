@@ -147,34 +147,18 @@ CREATE INDEX IF NOT EXISTS idx_contracts_due         ON contracts(due_date);
 CREATE INDEX IF NOT EXISTS idx_notif_status          ON notifications_log(status);
 
 -- ------------------------------------------------------------------
--- Mobile sign-in for workers
+-- Worker sign-in
 --
--- A worker can sign in with their phone number and a one-time code. Until
--- they choose their own password the account has no password hash at all;
--- password_set_at records when they did.
+-- The office gives every worker its own username and password. Usernames are
+-- unique and case-insensitive. A username alone is enough to identify an
+-- account, so email / phone are optional for workers.
 -- ------------------------------------------------------------------
-ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS password_set_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(lower(username));
 
--- Existing accounts (including the seeded ones) already have a password.
-UPDATE users
-   SET password_set_at = COALESCE(created_at, now())
- WHERE password_set_at IS NULL
-   AND password_hash IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS otp_codes (
-  id          SERIAL PRIMARY KEY,
-  phone       TEXT NOT NULL,          -- E.164 form, matches users.phone
-  purpose     TEXT NOT NULL DEFAULT 'login',
-  code_hash   TEXT NOT NULL,
-  name        TEXT,                    -- optional name captured while signing up
-  attempts    INTEGER NOT NULL DEFAULT 0,
-  expires_at  TIMESTAMPTZ NOT NULL,
-  consumed_at TIMESTAMPTZ,
-  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE INDEX IF NOT EXISTS idx_otp_phone  ON otp_codes(phone, created_at DESC);
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_contact_check;
+ALTER TABLE users ADD CONSTRAINT users_contact_check
+  CHECK (email IS NOT NULL OR phone IS NOT NULL OR username IS NOT NULL);
 
 -- ------------------------------------------------------------------
 -- The day the boss planned a worker's work on a contract. This is what the

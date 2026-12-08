@@ -332,6 +332,7 @@ export default function Contracts() {
                 date={form.scheduledDate}
                 userIds={form.assigneeIds}
                 excludeContractId={editing?.id}
+                onChanged={load}
               />
             </div>
           </div>

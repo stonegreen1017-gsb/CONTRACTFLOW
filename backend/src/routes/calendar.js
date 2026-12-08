@@ -1,9 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { query } from '../db/index.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireRole } from '../middleware/auth.js';
+import { csrfProtect } from '../middleware/csrf.js';
 import { asyncHandler, ApiError } from '../middleware/error.js';
 import { CONTRACT_STATUS_SQL } from '../lib/serialize.js';
+import { notifyLater } from '../lib/notifications.js';
+import { config } from '../config.js';
 
 export const calendarRouter = Router();
 
@@ -230,6 +233,9 @@ calendarRouter.get(
 
     res.json({
       date,
+      // How many works a worker may have planned on one day. The client only
+      // raises the warning once this many are already planned.
+      limit: config.workerDailyLimit,
       workers: rows.map((r) => ({
         userId: r.user_id,
         name: r.name,
@@ -238,5 +244,53 @@ calendarRouter.get(
         total: (r.contracts?.length || 0) + (r.tasks?.length || 0),
       })),
     });
+  })
+);
+
+// ------------------------------------------------------------------
+// Move one worker's planned day for one contract (admin only).
+// Used by the boss from the "review the day" box when a worker is already at
+// their daily limit and a less important job should go to a free day instead.
+// ------------------------------------------------------------------
+const rescheduleSchema = z.object({
+  contractId: z.coerce.number().int().positive(),
+  userId: z.coerce.number().int().positive(),
+  date: isoDay,
+});
+
+calendarRouter.patch(
+  '/assignments',
+  requireRole('admin'),
+  csrfProtect,
+  asyncHandler(async (req, res) => {
+    const { contractId, userId, date } = rescheduleSchema.parse(req.body);
+
+    const { rows } = await query(
+      `UPDATE contract_assignments ca
+          SET scheduled_date = $3
+         FROM contracts c
+        WHERE ca.contract_id = $1
+          AND ca.user_id = $2
+          AND c.id = ca.contract_id
+        RETURNING ca.id, c.title, c.client_name`,
+      [contractId, userId, date]
+    );
+    const moved = rows[0];
+    if (!moved) throw new ApiError(404, 'That work is not assigned to this worker');
+
+    // Tell the worker their day changed.
+    notifyLater({
+      userId,
+      template: 'contract_assigned',
+      relatedType: 'contract',
+      relatedId: contractId,
+      data: {
+        contractTitle: moved.title,
+        clientName: moved.client_name,
+        scheduledDate: date,
+      },
+    });
+
+    res.json({ ok: true, contractId, userId, date });
   })
 );

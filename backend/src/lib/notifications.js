@@ -61,13 +61,6 @@ export function isoDate(value) {
   return `${d.getFullYear()}-${m}-${day}`;
 }
 
-// True when a WhatsApp provider is fully configured (used by the one-time
-// sign-in codes, which prefer WhatsApp over plain SMS).
-export function whatsappConfigured() {
-  const provider = activeProvider();
-  return !!provider && providerReady(provider);
-}
-
 function activeProvider() {
   const p = (config.whatsapp.provider || '').toLowerCase();
   return p === 'twilio' || p === 'cloud' ? p : '';

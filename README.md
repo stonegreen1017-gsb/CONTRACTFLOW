@@ -12,10 +12,12 @@ in the loop automatically.
 - Create / edit / delete contracts and their tasks
 - Assign tasks to one or more workers
 - Change dates or details, and close a contract by hand (e.g. the client calls it off) or reopen it
-- Manage workers (add, deactivate, reset password)
+- Manage workers: give each one a username and password, reset it later, deactivate
+- A worker can be planned for at most **2 works a day**; at that point the assign screen warns and offers a review box to edit a work or postpone it to a free day
 - Contract status is derived from the tasks and dates; closing is the only manual override
 
 **Worker**
+- Signs in with the username and password the office created for them
 - "My Work" list of the contracts they are assigned to
 - Large tap checkboxes for their own tasks (overdue shown in red)
 - Add a note on a task or on the whole contract
@@ -116,16 +118,20 @@ at `/api`, so the whole app is reachable at `http://localhost:4000`.
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_WHATSAPP_FROM` | Twilio WhatsApp credentials |
 | `WHATSAPP_CLOUD_TOKEN` / `WHATSAPP_CLOUD_PHONE_NUMBER_ID` | WhatsApp Business Cloud API credentials |
 | `DISABLE_CRON` | `true` to turn off the built-in 09:00 scheduler |
+| `WORKER_DAILY_LIMIT` | Works a worker can be planned for in one day (default `2`) |
 
 ## Default accounts (from `npm run seed`)
 
-| Role | Log in with | Password |
+| Role | Username | Password |
 |---|---|---|
-| Admin | `admin@contractflow.test` | `Admin@12345` |
-| Worker 1 | `+15550000002` | `Worker@12345` |
-| Worker 2 | `+15550000003` | `Worker@12345` |
-| Worker 3 | `+15550000004` | `Worker@12345` |
-| Worker 4 | `+15550000005` | `Worker@12345` |
+| Admin | `admin` (or `admin@contractflow.test`) | `Admin@12345` |
+| Worker 1 | `worker1` | `Worker@12345` |
+| Worker 2 | `worker2` | `Worker@12345` |
+| Worker 3 | `worker3` | `Worker@12345` |
+| Worker 4 | `worker4` | `Worker@12345` |
+
+Workers created from the admin **Workers** page get whatever username and password
+you type there. Give those two to the worker — there are no codes or texts.
 
 > Change these before going live.
 

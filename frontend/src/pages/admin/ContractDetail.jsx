@@ -470,6 +470,7 @@ export default function ContractDetail() {
             date={assignDate}
             userIds={assignForm}
             excludeContractId={detail?.contract?.id}
+            onChanged={load}
           />
 
           <ErrorText>{assignError}</ErrorText>

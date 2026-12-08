@@ -22,29 +22,13 @@ export function AuthProvider({ children }) {
     return () => window.removeEventListener('cf:unauthorized', onUnauthorized);
   }, []);
 
+  // `identifier` is the username the office handed out (admins may also use
+  // their email or phone number).
   const login = useCallback(async (identifier, password) => {
     const data = await api('/auth/login', {
       method: 'POST',
       body: { identifier, password },
     });
-    setUser(data.user);
-    return data.user;
-  }, []);
-
-  // ---- Worker sign-in by mobile code -------------------------------------
-  const requestCode = useCallback(
-    (phone, name) => api('/auth/otp/request', { method: 'POST', body: { phone, name } }),
-    []
-  );
-
-  const verifyCode = useCallback(async (phone, code) => {
-    const data = await api('/auth/otp/verify', { method: 'POST', body: { phone, code } });
-    if (data.user) setUser(data.user);
-    return data;
-  }, []);
-
-  const setPassword = useCallback(async (setupToken, password) => {
-    const data = await api('/auth/password', { method: 'POST', body: { setupToken, password } });
     setUser(data.user);
     return data.user;
   }, []);
@@ -60,9 +44,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, requestCode, verifyCode, setPassword }}>
-      {children}
-    </AuthContext.Provider>
+    <AuthContext.Provider value={{ user, loading, login, logout }}>{children}</AuthContext.Provider>
   );
 }
 

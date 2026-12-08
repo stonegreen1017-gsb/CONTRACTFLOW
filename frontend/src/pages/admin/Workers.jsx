@@ -11,7 +11,7 @@ import {
   Spinner,
 } from '../../components/ui.jsx';
 
-const emptyForm = { name: '', phone: '', countryCode: '+1', email: '', password: '' };
+const emptyForm = { name: '', username: '', phone: '', countryCode: '+1', email: '', password: '' };
 
 export default function Workers() {
   const [workers, setWorkers] = useState([]);
@@ -52,6 +52,7 @@ export default function Workers() {
     setEditing(worker);
     setForm({
       name: worker.name,
+      username: worker.username || '',
       phone: worker.phone || '',
       countryCode: worker.countryCode || '+1',
       email: worker.email || '',
@@ -68,6 +69,7 @@ export default function Workers() {
     try {
       const base = {
         name: form.name,
+        username: form.username.trim().toLowerCase() || null,
         phone: form.phone.trim() || null,
         countryCode: form.countryCode,
         email: form.email || null,
@@ -104,7 +106,9 @@ export default function Workers() {
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-semibold text-slate-900">Workers</h1>
-          <p className="text-sm text-slate-500">{workers.length} workers</p>
+                            <p className="text-sm text-slate-500">
+                    {workers.length} workers — each signs in with their own username and password
+                  </p>
         </div>
         <Button onClick={openCreate}>+ Add worker</Button>
       </div>
@@ -134,7 +138,10 @@ export default function Workers() {
                     </span>
                   )}
                 </div>
-                <p className="truncate text-xs text-slate-500">{w.phone}</p>
+                <p className="truncate text-xs font-medium text-slate-600">
+                  {w.username ? `@${w.username}` : 'No username yet — workers cannot sign in'}
+                </p>
+                {w.phone && <p className="truncate text-xs text-slate-500">{w.phone}</p>}
                 {w.email && <p className="truncate text-xs text-slate-500">{w.email}</p>}
               </div>
               <div className="flex shrink-0 flex-col gap-1">
@@ -168,6 +175,20 @@ export default function Workers() {
               required
             />
           </Field>
+          <Field
+            label="Sign-in username"
+            hint="The worker signs in with this and the password below. Letters, numbers, dots, dashes."
+          >
+            <Input
+              value={form.username}
+              onChange={(e) => setForm({ ...form, username: e.target.value })}
+              placeholder="e.g. ravi.k"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              required
+            />
+          </Field>
           <div className="grid grid-cols-3 gap-3">
             <Field label="Country code">
               <Input
@@ -177,7 +198,7 @@ export default function Workers() {
               />
             </Field>
             <div className="col-span-2">
-              <Field label="Phone number" hint="Digits only, e.g. 5550000002">
+              <Field label="Phone number" hint="Optional — digits only, e.g. 5550000002">
                 <Input
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
@@ -186,7 +207,7 @@ export default function Workers() {
               </Field>
             </div>
           </div>
-          <Field label="Email" hint="Phone or email is required — email alone is enough">
+          <Field label="Email" hint="Optional — for the record only">
             <Input
               type="email"
               value={form.email}
@@ -196,7 +217,7 @@ export default function Workers() {
           </Field>
           <Field
             label={editing ? 'New password (leave blank to keep current)' : 'Password'}
-            hint="At least 8 characters"
+            hint="At least 8 characters — give it to the worker with the username"
           >
             <Input
               type="password"
