@@ -162,24 +162,30 @@ async function assertPlannedWorkFits(contractId, startDate, dueDate) {
     [contractId, start, due]
   );
   const r = rows[0] || {};
-  const list = (n) => `${n} work item${n === 1 ? '' : 's'}`;
+
+  // "1 work item is after that date" / "2 work items and 1 crew day are after
+  // that date". The verb agrees with the first noun, so one item and many
+  // items both read correctly.
+  const blocked = (tasks, days, where) => {
+    const clauses = [];
+    if (tasks > 0) clauses.push(`${tasks} work item${tasks === 1 ? ' is' : 's are'} due`);
+    if (days > 0) clauses.push(`${days} planned crew day${days === 1 ? ' is' : 's are'}`);
+    const total = tasks + days;
+    return { text: `${clauses.join(' and ')} ${where}.`, total };
+  };
 
   if (r.tasks_after > 0 || r.days_after > 0) {
-    const parts = [];
-    if (r.tasks_after > 0) parts.push(`${list(r.tasks_after)} due`);
-    if (r.days_after > 0) parts.push(`${r.days_after} planned crew day${r.days_after === 1 ? '' : 's'}`);
+    const { text, total } = blocked(r.tasks_after, r.days_after, 'after that date');
     throw new ApiError(
       400,
-      `You cannot move the due date to ${due}. These come after that date: ${parts.join(' and ')}. Change them first.`
+      `You cannot move the due date to ${due}. ${text} Change ${total === 1 ? 'it' : 'them'} first.`
     );
   }
   if (r.tasks_before > 0 || r.days_before > 0) {
-    const parts = [];
-    if (r.tasks_before > 0) parts.push(`${list(r.tasks_before)} due`);
-    if (r.days_before > 0) parts.push(`${r.days_before} planned crew day${r.days_before === 1 ? '' : 's'}`);
+    const { text, total } = blocked(r.tasks_before, r.days_before, 'before that date');
     throw new ApiError(
       400,
-      `You cannot move the start date to ${start}. These come before that date: ${parts.join(' and ')}. Change them first.`
+      `You cannot move the start date to ${start}. ${text} Change ${total === 1 ? 'it' : 'them'} first.`
     );
   }
 }
