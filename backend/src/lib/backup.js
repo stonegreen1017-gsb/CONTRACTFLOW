@@ -81,6 +81,28 @@ export async function pruneBackups(dir) {
   return removed;
 }
 
+// Reads one backup file and reports what is inside, without touching the
+// database. Good for checking a file you downloaded before you trust it.
+export async function inspectBackupFile(path) {
+  let data;
+  try {
+    data = JSON.parse(gunzipSync(await readFile(path)).toString('utf8'));
+  } catch (err) {
+    throw new Error(`Cannot read ${path} as a backup file (${err.message})`);
+  }
+  if (!data || typeof data !== 'object' || !data.tables) {
+    throw new Error(`${path} has no data tables inside`);
+  }
+  const counts = {};
+  let total = 0;
+  for (const [name, rows] of Object.entries(data.tables)) {
+    const n = Array.isArray(rows) ? rows.length : 0;
+    counts[name] = n;
+    total += n;
+  }
+  return { version: data.version, createdAt: data.createdAt, counts, total };
+}
+
 // Puts a backup file back into the database. Destructive: the tables in the
 // file are emptied first, so only run it on purpose.
 export async function restoreBackup(path) {

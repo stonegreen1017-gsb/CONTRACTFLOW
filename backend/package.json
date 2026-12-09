@@ -13,6 +13,7 @@
     "db:reset": "node src/db/migrate.js && node src/db/seed.js",
     "cron:daily": "node src/jobs/run-daily.js",
     "backup": "node src/db/backup-now.js",
+    "check-backup": "node src/db/check-backup.js",
     "restore": "node src/db/restore.js"
   },
   "dependencies": {
