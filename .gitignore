@@ -12,6 +12,9 @@ frontend/dist/
 .env.*
 !.env.example
 
+# Local database backups
+backups/
+
 # Logs and scratch files
 *.log
 .sandbox_probe.txt

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -14,6 +15,7 @@ import { tasksRouter } from './routes/tasks.js';
 import { dashboardRouter } from './routes/dashboard.js';
 import { calendarRouter } from './routes/calendar.js';
 import { reportsRouter } from './routes/reports.js';
+import { backupsRouter } from './routes/backups.js';
 import { notFound, errorHandler, asyncHandler } from './middleware/error.js';
 import { runDailyChecks } from './jobs/daily.js';
 
@@ -40,6 +42,7 @@ export function createApp() {
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/calendar', calendarRouter);
   app.use('/api/reports', reportsRouter);
+  app.use('/api/backups', backupsRouter);
 
   // External cron entry point, for hosts that sleep when idle (free tiers) or
   // when an external scheduler is preferred over the in-process 09:00 timer.
@@ -48,9 +51,11 @@ export function createApp() {
     '/api/cron/daily',
     asyncHandler(async (req, res) => {
       if (!config.cronSecret) return res.status(404).json({ error: 'Not found' });
-      if (req.get('x-cron-secret') !== config.cronSecret) {
-        return res.status(401).json({ error: 'Unauthorized' });
-      }
+      // Compare in constant time so the secret cannot be guessed by timing.
+      const given = Buffer.from(String(req.get('x-cron-secret') || ''));
+      const want = Buffer.from(config.cronSecret);
+      const ok = given.length === want.length && crypto.timingSafeEqual(given, want);
+      if (!ok) return res.status(401).json({ error: 'Unauthorized' });
       const result = await runDailyChecks();
       res.json({ ok: true, ...result });
     })

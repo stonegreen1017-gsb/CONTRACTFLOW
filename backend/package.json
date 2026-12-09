@@ -11,7 +11,9 @@
     "migrate": "node src/db/migrate.js",
     "seed": "node src/db/seed.js",
     "db:reset": "node src/db/migrate.js && node src/db/seed.js",
-    "cron:daily": "node src/jobs/run-daily.js"
+    "cron:daily": "node src/jobs/run-daily.js",
+    "backup": "node src/db/backup-now.js",
+    "restore": "node src/db/restore.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
