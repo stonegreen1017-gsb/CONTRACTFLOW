@@ -110,6 +110,19 @@ export default function Contracts() {
     setSaving(true);
     setFormError('');
     try {
+      // The due date the client was promised is a hard limit.
+      if (form.startDate && form.dueDate && form.startDate > form.dueDate) {
+        setFormError('The start date cannot be after the due date.');
+        return;
+      }
+      if (form.scheduledDate && form.dueDate && form.scheduledDate > form.dueDate) {
+        setFormError(`The work date cannot be after the due date (${form.dueDate}).`);
+        return;
+      }
+      if (form.scheduledDate && form.startDate && form.scheduledDate < form.startDate) {
+        setFormError(`The work date cannot be before the start date (${form.startDate}).`);
+        return;
+      }
       const payload = {
         clientName: form.clientName,
         title: form.title,
@@ -278,6 +291,7 @@ export default function Contracts() {
               <Input
                 type="date"
                 value={form.startDate}
+                max={form.dueDate || undefined}
                 onChange={(e) => setForm({ ...form, startDate: e.target.value })}
               />
             </Field>
@@ -285,17 +299,20 @@ export default function Contracts() {
               <Input
                 type="date"
                 value={form.dueDate}
+                min={form.startDate || undefined}
                 onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
               />
             </Field>
           </div>
           <Field
             label="Work date for the crew"
-            hint="Optional — this day appears on the workers' calendar"
+            hint="Optional — this day appears on the workers' calendar. It must be on or before the due date."
           >
             <Input
               type="date"
               value={form.scheduledDate}
+              min={form.startDate || undefined}
+              max={form.dueDate || undefined}
               onChange={(e) => setForm({ ...form, scheduledDate: e.target.value })}
             />
           </Field>

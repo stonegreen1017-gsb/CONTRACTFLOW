@@ -94,6 +94,16 @@ export default function ContractDetail() {
     setSaving(true);
     setTaskError('');
     try {
+      // A task may not fall due after the client deadline.
+      const contract = detail?.contract;
+      if (taskForm.dueDate && contract?.dueDate && taskForm.dueDate > contract.dueDate) {
+        setTaskError(`The task due date cannot be after the contract due date (${contract.dueDate}).`);
+        return;
+      }
+      if (taskForm.dueDate && contract?.startDate && taskForm.dueDate < contract.startDate) {
+        setTaskError(`The task due date cannot be before the contract start date (${contract.startDate}).`);
+        return;
+      }
       const payload = {
         title: taskForm.title,
         description: taskForm.description || null,
@@ -166,6 +176,15 @@ export default function ContractDetail() {
     e.preventDefault();
     setAssignSaving(true);
     setAssignError('');
+    const contract = detail?.contract;
+    if (assignDate && contract?.dueDate && assignDate > contract.dueDate) {
+      setAssignError(`The work date cannot be after the contract due date (${contract.dueDate}).`);
+      return;
+    }
+    if (assignDate && contract?.startDate && assignDate < contract.startDate) {
+      setAssignError(`The work date cannot be before the contract start date (${contract.startDate}).`);
+      return;
+    }
     try {
       const res = await api(`/contracts/${id}/assignments`, {
         method: 'PUT',
@@ -384,10 +403,19 @@ export default function ContractDetail() {
               placeholder="Details, instructions..."
             />
           </Field>
-          <Field label="Due date">
+          <Field
+            label="Due date"
+            hint={
+              contract.dueDate
+                ? `Must be on or before the contract due date (${contract.dueDate})`
+                : undefined
+            }
+          >
             <Input
               type="date"
               value={taskForm.dueDate}
+              min={contract.startDate || undefined}
+              max={contract.dueDate || undefined}
               onChange={(e) => setTaskForm({ ...taskForm, dueDate: e.target.value })}
             />
           </Field>
@@ -437,10 +465,19 @@ export default function ContractDetail() {
             new workers are told on WhatsApp.
           </p>
 
-          <Field label="Work date" hint="This day appears on the worker's calendar">
+          <Field
+            label="Work date"
+            hint={
+              contract.dueDate
+                ? `This day appears on the worker's calendar. Must be on or before ${contract.dueDate}`
+                : "This day appears on the worker's calendar"
+            }
+          >
             <Input
               type="date"
               value={assignDate}
+              min={contract.startDate || undefined}
+              max={contract.dueDate || undefined}
               onChange={(e) => setAssignDate(e.target.value)}
             />
           </Field>

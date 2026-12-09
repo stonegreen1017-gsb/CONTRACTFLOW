@@ -7,6 +7,7 @@ import { asyncHandler, ApiError } from '../middleware/error.js';
 import { refreshTaskAndContract } from '../lib/progress.js';
 import { notifyLater, isoDate } from '../lib/notifications.js';
 import { parseId } from '../lib/params.js';
+import { checkInsideContract } from '../lib/serialize.js';
 import { loadContractDetail } from './contracts.js';
 import { logAudit } from '../lib/audit.js';
 
@@ -39,6 +40,20 @@ tasksRouter.patch(
   asyncHandler(async (req, res) => {
     const task = await getTaskOr404(req.params.id);
     const body = taskUpdateSchema.parse(req.body);
+
+    // A task may not fall due outside the contract's own start / due window.
+    if (body.dueDate !== undefined) {
+      const { rows } = await query(
+        'SELECT start_date, due_date FROM contracts WHERE id = $1',
+        [task.contract_id]
+      );
+      checkInsideContract(
+        body.dueDate,
+        rows[0]?.start_date,
+        rows[0]?.due_date,
+        'The task due date'
+      );
+    }
 
     await query(
       `UPDATE tasks

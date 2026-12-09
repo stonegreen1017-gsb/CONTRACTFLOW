@@ -1,4 +1,5 @@
 // Shapes database rows into clean JSON payloads for the client.
+import { ApiError } from '../middleware/error.js';
 
 export function publicUser(u) {
   if (!u) return null;
@@ -31,6 +32,34 @@ export function toDateOnly(value) {
 // Today's date in the server's local calendar, as 'YYYY-MM-DD'.
 export function localToday() {
   return toDateOnly(new Date());
+}
+
+// Date rules. The office picks two dates for a contract: the start date and
+// the date the client wants the work finished. Nothing the office plans may
+// break that window, so these helpers reject bad dates before they are stored.
+
+// A start date after its due date is always a mistake.
+export function checkStartBeforeDue(startDate, dueDate) {
+  const start = toDateOnly(startDate);
+  const due = toDateOnly(dueDate);
+  if (start && due && start > due) {
+    throw new ApiError(400, 'The start date cannot be after the due date.');
+  }
+}
+
+// A planned work day, or a task due date, must sit inside the contract window.
+// `label` starts the sentence, so pass 'The work date' or 'The task due date'.
+export function checkInsideContract(date, startDate, dueDate, label = 'The work date') {
+  const day = toDateOnly(date);
+  if (!day) return;
+  const start = toDateOnly(startDate);
+  const due = toDateOnly(dueDate);
+  if (due && day > due) {
+    throw new ApiError(400, `${label} cannot be after the contract due date (${due}).`);
+  }
+  if (start && day < start) {
+    throw new ApiError(400, `${label} cannot be before the contract start date (${start}).`);
+  }
 }
 
 // A task is overdue when it is unfinished and its due date has passed.

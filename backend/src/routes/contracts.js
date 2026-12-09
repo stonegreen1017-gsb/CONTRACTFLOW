@@ -10,6 +10,8 @@ import {
   serializeContract,
   serializeTask,
   toDateOnly,
+  checkStartBeforeDue,
+  checkInsideContract,
 } from '../lib/serialize.js';
 import { refreshContractStatus, refreshTaskStatus } from '../lib/progress.js';
 import { notifyLater, isoDate } from '../lib/notifications.js';
@@ -141,6 +143,47 @@ async function notifyContractWorkers(contractId, contract, template, extra = {})
   }
 }
 
+// When the office moves a contract's dates, the work already planned must
+// still fit inside the new window. This stops existing tasks or crew days
+// from quietly sitting after the client deadline.
+async function assertPlannedWorkFits(contractId, startDate, dueDate) {
+  const start = toDateOnly(startDate);
+  const due = toDateOnly(dueDate);
+  const { rows } = await query(
+    `SELECT
+       (SELECT COUNT(*) FROM tasks
+         WHERE contract_id = $1 AND $3::date IS NOT NULL AND due_date > $3::date)::int AS tasks_after,
+       (SELECT COUNT(*) FROM tasks
+         WHERE contract_id = $1 AND $2::date IS NOT NULL AND due_date < $2::date)::int AS tasks_before,
+       (SELECT COUNT(*) FROM contract_assignments
+         WHERE contract_id = $1 AND $3::date IS NOT NULL AND scheduled_date > $3::date)::int AS days_after,
+       (SELECT COUNT(*) FROM contract_assignments
+         WHERE contract_id = $1 AND $2::date IS NOT NULL AND scheduled_date < $2::date)::int AS days_before`,
+    [contractId, start, due]
+  );
+  const r = rows[0] || {};
+  const list = (n) => `${n} work item${n === 1 ? '' : 's'}`;
+
+  if (r.tasks_after > 0 || r.days_after > 0) {
+    const parts = [];
+    if (r.tasks_after > 0) parts.push(`${list(r.tasks_after)} due`);
+    if (r.days_after > 0) parts.push(`${r.days_after} planned crew day${r.days_after === 1 ? '' : 's'}`);
+    throw new ApiError(
+      400,
+      `You cannot move the due date to ${due}: ${parts.join(' and ')} come after that date. Change them first.`
+    );
+  }
+  if (r.tasks_before > 0 || r.days_before > 0) {
+    const parts = [];
+    if (r.tasks_before > 0) parts.push(`${list(r.tasks_before)} due`);
+    if (r.days_before > 0) parts.push(`${r.days_before} planned crew day${r.days_before === 1 ? '' : 's'}`);
+    throw new ApiError(
+      400,
+      `You cannot move the start date to ${start}: ${parts.join(' and ')} come before that date. Change them first.`
+    );
+  }
+}
+
 async function loadContractDetail(contractId) {
   const { rows: cRows } = await query(
     `SELECT c.*, u.name AS created_by_name,
@@ -267,6 +310,10 @@ contractsRouter.post(
   csrfProtect,
   asyncHandler(async (req, res) => {
     const body = contractSchema.parse(req.body);
+    checkStartBeforeDue(body.startDate, body.dueDate);
+    if (body.scheduledDate !== undefined && body.scheduledDate !== null) {
+      checkInsideContract(body.scheduledDate, body.startDate, body.dueDate);
+    }
     const { rows } = await query(
       `INSERT INTO contracts (client_name, title, description, start_date, due_date, status, created_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -340,6 +387,17 @@ contractsRouter.patch(
       startDate: body.startDate === undefined ? existing.start_date : body.startDate || null,
       dueDate: body.dueDate === undefined ? existing.due_date : body.dueDate || null,
     };
+
+    checkStartBeforeDue(next.startDate, next.dueDate);
+    if (body.scheduledDate !== undefined && body.scheduledDate !== null) {
+      checkInsideContract(body.scheduledDate, next.startDate, next.dueDate);
+    }
+    if (
+      toDateOnly(next.startDate) !== toDateOnly(existing.start_date) ||
+      toDateOnly(next.dueDate) !== toDateOnly(existing.due_date)
+    ) {
+      await assertPlannedWorkFits(id, next.startDate, next.dueDate);
+    }
 
     const changed =
       next.clientName !== existing.client_name ||
@@ -482,8 +540,11 @@ contractsRouter.put(
     const id = parseId(req.params.id, 'Contract');
     const { userIds, scheduledDate } = assigneesSchema.parse(req.body);
 
-    const { rows } = await query('SELECT id FROM contracts WHERE id = $1', [id]);
+    const { rows } = await query('SELECT id, start_date, due_date FROM contracts WHERE id = $1', [id]);
     if (!rows[0]) throw new ApiError(404, 'Contract not found');
+    if (scheduledDate) {
+      checkInsideContract(scheduledDate, rows[0].start_date, rows[0].due_date);
+    }
 
     const added = await setContractAssignees(id, userIds, scheduledDate);
     const detail = await loadContractDetail(id);
@@ -542,8 +603,17 @@ contractsRouter.post(
     const contractId = parseId(req.params.id, 'Contract');
     const body = taskCreateSchema.parse(req.body);
 
-    const { rows: cRows } = await query('SELECT id FROM contracts WHERE id = $1', [contractId]);
+    const { rows: cRows } = await query(
+      'SELECT id, start_date, due_date FROM contracts WHERE id = $1',
+      [contractId]
+    );
     if (!cRows[0]) throw new ApiError(404, 'Contract not found');
+    checkInsideContract(
+      body.dueDate,
+      cRows[0].start_date,
+      cRows[0].due_date,
+      'The task due date'
+    );
 
     const task = await withTransaction(async (client) => {
       const { rows } = await client.query(

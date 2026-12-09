@@ -4,7 +4,7 @@ import { query } from '../db/index.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { csrfProtect } from '../middleware/csrf.js';
 import { asyncHandler, ApiError } from '../middleware/error.js';
-import { CONTRACT_STATUS_SQL } from '../lib/serialize.js';
+import { CONTRACT_STATUS_SQL, checkInsideContract } from '../lib/serialize.js';
 import { notifyLater } from '../lib/notifications.js';
 import { config } from '../config.js';
 
@@ -264,6 +264,14 @@ calendarRouter.patch(
   csrfProtect,
   asyncHandler(async (req, res) => {
     const { contractId, userId, date } = rescheduleSchema.parse(req.body);
+
+    // A moved crew day must stay inside the contract's own window.
+    const { rows: cRows } = await query(
+      'SELECT start_date, due_date FROM contracts WHERE id = $1',
+      [contractId]
+    );
+    if (!cRows[0]) throw new ApiError(404, 'Contract not found');
+    checkInsideContract(date, cRows[0].start_date, cRows[0].due_date);
 
     const { rows } = await query(
       `UPDATE contract_assignments ca
