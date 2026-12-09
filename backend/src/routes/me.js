@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { query } from '../db/index.js';
+import { config } from '../config.js';
 import { requireAuth } from '../middleware/auth.js';
 import { csrfProtect } from '../middleware/csrf.js';
 import { asyncHandler, ApiError } from '../middleware/error.js';
@@ -12,6 +13,8 @@ import {
 import { refreshTaskStatus, refreshContractStatus } from '../lib/progress.js';
 import { notifyAdminsLater } from '../lib/notifications.js';
 import { parseId } from '../lib/params.js';
+import { hashPassword, verifyPassword } from '../utils/password.js';
+import { logAudit } from '../lib/audit.js';
 
 export const meRouter = Router();
 
@@ -21,6 +24,51 @@ meRouter.use(requireAuth);
 meRouter.get('/', (req, res) => {
   res.json({ user: publicUser(req.user) });
 });
+
+// Change your own password. The current one is required, and every older
+// session is ended because the account's session version goes up.
+const passwordSchema = z.object({
+  currentPassword: z.string().min(1, 'Enter your current password'),
+  newPassword: z.string().min(8, 'The new password must be at least 8 characters').max(200),
+});
+
+meRouter.patch(
+  '/password',
+  csrfProtect,
+  asyncHandler(async (req, res) => {
+    const { currentPassword, newPassword } = passwordSchema.parse(req.body);
+    const user = req.user;
+
+    if (!(await verifyPassword(currentPassword, user.password_hash))) {
+      throw new ApiError(400, 'Your current password is not correct');
+    }
+    if (await verifyPassword(newPassword, user.password_hash)) {
+      throw new ApiError(400, 'The new password must be different from the current one');
+    }
+
+    const passwordHash = await hashPassword(newPassword);
+    await query(
+      `UPDATE users
+          SET password_hash = $2,
+              token_version = token_version + 1,
+              updated_at = now()
+        WHERE id = $1`,
+      [user.id, passwordHash]
+    );
+
+    await logAudit(req, {
+      action: 'password_changed',
+      targetType: 'user',
+      targetId: user.id,
+      summary: 'Changed their own password',
+    });
+
+    // The cookie in this browser no longer matches the account, so clear it.
+    res.clearCookie(config.cookieName, { path: '/' });
+    res.clearCookie(config.csrfCookieName, { path: '/' });
+    res.json({ ok: true, signedOut: true });
+  })
+);
 
 // A worker's own work: contracts they are assigned to (directly, or via a
 // task), with only their own task numbers. Sorted by due date so the most

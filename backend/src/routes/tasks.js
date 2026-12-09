@@ -8,6 +8,7 @@ import { refreshTaskAndContract } from '../lib/progress.js';
 import { notifyLater, isoDate } from '../lib/notifications.js';
 import { parseId } from '../lib/params.js';
 import { loadContractDetail } from './contracts.js';
+import { logAudit } from '../lib/audit.js';
 
 export const tasksRouter = Router();
 
@@ -57,7 +58,14 @@ tasksRouter.patch(
     );
 
     await refreshTaskAndContract(task.contract_id, task.id, req.user.id);
-    res.json(await loadContractDetail(task.contract_id));
+    const detail = await loadContractDetail(task.contract_id);
+    await logAudit(req, {
+      action: 'task_updated',
+      targetType: 'task',
+      targetId: task.id,
+      summary: `Edited work item "${body.title ?? task.title}" on contract "${detail.contract.title}"`,
+    });
+    res.json(detail);
   })
 );
 
@@ -68,7 +76,14 @@ tasksRouter.delete(
     const task = await getTaskOr404(req.params.id);
     await query('DELETE FROM tasks WHERE id = $1', [task.id]);
     await refreshTaskAndContract(task.contract_id, null, req.user.id);
-    res.json(await loadContractDetail(task.contract_id));
+    const detail = await loadContractDetail(task.contract_id);
+    await logAudit(req, {
+      action: 'task_deleted',
+      targetType: 'task',
+      targetId: task.id,
+      summary: `Deleted work item "${task.title}" from contract "${detail.contract.title}"`,
+    });
+    res.json(detail);
   })
 );
 
@@ -121,6 +136,15 @@ tasksRouter.put(
         },
       });
     }
+    await logAudit(req, {
+      action: 'task_assignments_changed',
+      targetType: 'task',
+      targetId: task.id,
+      summary: `Set ${userIds.length} worker${
+        userIds.length === 1 ? '' : 's'
+      } on work item "${task.title}"`,
+      details: { userIds },
+    });
     res.json({ ...detail, newlyAssigned });
   })
 );

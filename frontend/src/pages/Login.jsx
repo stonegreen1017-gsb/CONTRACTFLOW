@@ -56,6 +56,7 @@ export default function Login() {
   }
 
   const isAdminTab = role === 'admin';
+  const notice = location.state?.notice;
 
   return (
     <div className="flex min-h-full items-center justify-center px-4 py-10">
@@ -85,6 +86,12 @@ export default function Login() {
             </button>
           ))}
         </div>
+
+        {notice && (
+          <p className="mb-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700 ring-1 ring-emerald-200">
+            {notice}
+          </p>
+        )}
 
         <form
           onSubmit={handleSubmit}

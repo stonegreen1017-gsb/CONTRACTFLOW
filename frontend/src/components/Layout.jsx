@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
+import { ChangePasswordModal } from './ChangePassword.jsx';
 
 function Icon({ path }) {
   return (
@@ -16,6 +18,7 @@ const ICONS = {
   reports: <Icon path={<><path d="M4 3h14a2 2 0 012 2v12a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2z" /><path d="M9 9h6M9 12h6M4 15h4" /></>} />,
   work: <Icon path={<><path d="M9 11l3 3 8-8" /><path d="M20 12v7a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h9" /></>} />,
   calendar: <Icon path={<><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M8 2v4M16 2v4M3 10h18" /></>} />,
+  activity: <Icon path={<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>} />,
 };
 
 function navItems(role) {
@@ -26,6 +29,7 @@ function navItems(role) {
       { to: '/admin/contracts', label: 'Contracts', icon: ICONS.contracts },
       { to: '/admin/reports', label: 'Reports', icon: ICONS.reports },
       { to: '/admin/workers', label: 'Workers', icon: ICONS.workers },
+      { to: '/admin/activity', label: 'Activity', icon: ICONS.activity },
     ];
   }
   return [
@@ -39,6 +43,7 @@ const roleLabel = (role) => (role === 'admin' ? 'Admin' : 'Worker');
 export function Layout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const items = navItems(user?.role);
 
   async function handleLogout() {
@@ -83,6 +88,12 @@ export function Layout() {
           <p className="truncate text-sm font-semibold text-slate-900">{user?.name}</p>
           <p className="mb-3 text-xs text-slate-500">{roleLabel(user?.role)}</p>
           <button
+            onClick={() => setPasswordOpen(true)}
+            className="mb-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100"
+          >
+            Change password
+          </button>
+          <button
             onClick={handleLogout}
             className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100"
           >
@@ -94,24 +105,32 @@ export function Layout() {
       <div className="flex min-h-full w-full flex-col lg:pl-64">
         {/* Mobile / tablet header */}
         <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/90 backdrop-blur lg:hidden">
-          <div className="mx-auto flex w-full max-w-3xl items-center justify-between px-4 py-3">
-            <div className="flex items-center gap-2">
-              <span className="grid h-8 w-8 place-items-center rounded-lg bg-slate-900 text-sm font-bold text-white">
+          <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-2 px-4 py-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-slate-900 text-sm font-bold text-white">
                 CF
               </span>
-              <div className="leading-tight">
-                <p className="text-sm font-semibold text-slate-900">ContractFlow</p>
-                <p className="text-xs text-slate-500">
+              <div className="min-w-0 leading-tight">
+                <p className="truncate text-sm font-semibold text-slate-900">ContractFlow</p>
+                <p className="truncate text-xs text-slate-500">
                   {user?.name} · {roleLabel(user?.role)}
                 </p>
               </div>
             </div>
-            <button
-              onClick={handleLogout}
-              className="rounded-lg px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-100"
-            >
-              Sign out
-            </button>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                onClick={() => setPasswordOpen(true)}
+                className="rounded-lg px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+              >
+                Password
+              </button>
+              <button
+                onClick={handleLogout}
+                className="rounded-lg px-2 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-100"
+              >
+                Sign out
+              </button>
+            </div>
           </div>
         </header>
 
@@ -127,7 +146,7 @@ export function Layout() {
                 key={item.to}
                 to={item.to}
                 className={({ isActive }) =>
-                  `flex flex-1 flex-col items-center gap-1 rounded-lg py-2.5 text-xs font-medium ${
+                  `flex min-w-0 flex-1 flex-col items-center gap-1 rounded-lg px-1 py-2.5 text-[11px] font-medium whitespace-nowrap ${
                     isActive ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'
                   }`
                 }
@@ -139,6 +158,8 @@ export function Layout() {
           </div>
         </nav>
       </div>
+
+      <ChangePasswordModal open={passwordOpen} onClose={() => setPasswordOpen(false)} />
     </div>
   );
 }

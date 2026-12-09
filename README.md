@@ -13,6 +13,8 @@ in the loop automatically.
 - Assign tasks to one or more workers
 - Change dates or details, and close a contract by hand (e.g. the client calls it off) or reopen it
 - Manage workers: give each one a username and password, reset it later, deactivate
+- **Change log** page: who signed in, who changed what, and when (with a filter by kind)
+- Change your own password from the sidebar; the new password ends every other session
 - A worker can be planned for at most **2 works a day**; at that point the assign screen warns and offers a review box to edit a work or postpone it to a free day
 - Contract status is derived from the tasks and dates; closing is the only manual override
 
@@ -197,6 +199,8 @@ platforms; the health check path is `/api/health`.
 
 4. Run the one-time setup once the database is reachable:
    `npm run migrate && npm run seed`, then change the seeded passwords.
+   `npm start` also runs `npm run migrate` first, so new tables and columns are
+   added on every deploy.
 5. Optional WhatsApp: set `WHATSAPP_PROVIDER=twilio` plus the credentials.
 
 ### Daily reminders on a hidden-by-default host
@@ -226,6 +230,8 @@ working as before when your host stays awake.
 ## Security notes
 
 - Passwords are hashed with bcrypt; sessions use signed JWTs in httpOnly cookies.
+- Signing out or changing a password raises `users.token_version`, so every older session cookie stops working.
+- Admins can read the change log (sign-ins, failed sign-ins, account/contract/work-item changes, backup downloads).
 - Cookie-authenticated writes require a matching CSRF token (double-submit cookie).
 - Role checks (`requireAuth` / `requireRole`) protect every admin-only route.
 - Secrets live only in `backend/.env`, which is git-ignored — never commit it.

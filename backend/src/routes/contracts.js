@@ -14,6 +14,7 @@ import {
 import { refreshContractStatus, refreshTaskStatus } from '../lib/progress.js';
 import { notifyLater, isoDate } from '../lib/notifications.js';
 import { parseId } from '../lib/params.js';
+import { logAudit } from '../lib/audit.js';
 
 export const contractsRouter = Router();
 
@@ -292,6 +293,13 @@ contractsRouter.post(
 
     const detail = await loadContractDetail(contractId);
     notifyAssignedWorkers(detail.contract, added, body.scheduledDate);
+
+    await logAudit(req, {
+      action: 'contract_created',
+      targetType: 'contract',
+      targetId: contractId,
+      summary: `Created contract "${detail.contract.title}" for ${detail.contract.clientName}`,
+    });
     res.status(201).json(detail);
   })
 );
@@ -368,6 +376,19 @@ contractsRouter.patch(
 
     const detail = await loadContractDetail(id);
     notifyAssignedWorkers(detail.contract, added, body.scheduledDate);
+
+    const touched = [];
+    if (changed) touched.push('details');
+    if (body.assigneeIds !== undefined) touched.push('workers');
+    if (body.scheduledDate !== undefined) touched.push('planned day');
+    if (touched.length) {
+      await logAudit(req, {
+        action: 'contract_updated',
+        targetType: 'contract',
+        targetId: id,
+        summary: `Edited contract "${detail.contract.title}" (${touched.join(', ')})`,
+      });
+    }
     if (changed) {
       // Only mention a due date when one actually changed, otherwise the
       // message would claim a new date for a title/description edit.
@@ -405,6 +426,12 @@ contractsRouter.post(
 
     const detail = await loadContractDetail(id);
     notifyContractWorkers(id, detail.contract, 'contract_closed');
+    await logAudit(req, {
+      action: 'contract_closed',
+      targetType: 'contract',
+      targetId: id,
+      summary: `Closed contract "${detail.contract.title}"`,
+    });
     res.json(detail);
   })
 );
@@ -427,6 +454,12 @@ contractsRouter.post(
     const detail = await loadContractDetail(id);
     notifyContractWorkers(id, detail.contract, 'contract_reopened', {
       dueDate: isoDate(detail.contract.dueDate),
+    });
+    await logAudit(req, {
+      action: 'contract_reopened',
+      targetType: 'contract',
+      targetId: id,
+      summary: `Reopened contract "${detail.contract.title}"`,
     });
     res.json(detail);
   })
@@ -455,6 +488,16 @@ contractsRouter.put(
     const added = await setContractAssignees(id, userIds, scheduledDate);
     const detail = await loadContractDetail(id);
     notifyAssignedWorkers(detail.contract, added, scheduledDate);
+
+    await logAudit(req, {
+      action: 'contract_assignments_changed',
+      targetType: 'contract',
+      targetId: id,
+      summary: `Set ${detail.assignees.length} worker${
+        detail.assignees.length === 1 ? '' : 's'
+      } on contract "${detail.contract.title}"`,
+      details: { userIds },
+    });
     res.json(detail);
   })
 );
@@ -468,8 +511,14 @@ contractsRouter.delete(
   csrfProtect,
   asyncHandler(async (req, res) => {
     const id = parseId(req.params.id, 'Contract');
-    const { rowCount } = await query('DELETE FROM contracts WHERE id = $1', [id]);
+    const { rows, rowCount } = await query('DELETE FROM contracts WHERE id = $1 RETURNING title', [id]);
     if (!rowCount) throw new ApiError(404, 'Contract not found');
+    await logAudit(req, {
+      action: 'contract_deleted',
+      targetType: 'contract',
+      targetId: id,
+      summary: `Deleted contract "${rows[0].title}"`,
+    });
     res.json({ ok: true });
   })
 );
@@ -535,6 +584,13 @@ contractsRouter.post(
         },
       });
     }
+
+    await logAudit(req, {
+      action: 'task_created',
+      targetType: 'task',
+      targetId: task.id,
+      summary: `Added work item "${task.title}" to contract "${detail.contract.title}"`,
+    });
 
     res.status(201).json(detail);
   })

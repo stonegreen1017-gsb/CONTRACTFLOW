@@ -166,3 +166,34 @@ ALTER TABLE users ADD CONSTRAINT users_contact_check
 -- ------------------------------------------------------------------
 ALTER TABLE contract_assignments ADD COLUMN IF NOT EXISTS scheduled_date DATE;
 CREATE INDEX IF NOT EXISTS idx_cassign_date ON contract_assignments(scheduled_date);
+
+-- ------------------------------------------------------------------
+-- Session version.
+--
+-- Every sign-out and every password change raises this number, so session
+-- cookies made before that moment stop working. NULL is never allowed.
+-- ------------------------------------------------------------------
+ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
+
+-- ------------------------------------------------------------------
+-- audit_log  (the change log shown to the admin)
+--
+-- The actor name and role are copied in, so the line still reads correctly
+-- after the account is renamed or deleted.
+-- ------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS audit_log (
+  id          BIGSERIAL PRIMARY KEY,
+  user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  actor_name  TEXT,
+  actor_role  TEXT,
+  action      TEXT NOT NULL,
+  target_type TEXT,                 -- 'user' | 'contract' | 'task'
+  target_id   INTEGER,
+  summary     TEXT NOT NULL,        -- one line the admin can read
+  details     JSONB,
+  ip          TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_action  ON audit_log(action);

@@ -19,6 +19,12 @@ export const requireAuth = asyncHandler(async (req, _res, next) => {
   const user = rows[0];
   if (!user || !user.is_active) throw new ApiError(401, 'Account is not active');
 
+  // Signing out or changing the password raises users.token_version, which
+  // makes every older session cookie invalid straight away.
+  if (payload.ver !== user.token_version) {
+    throw new ApiError(401, 'Your session ended, please sign in again');
+  }
+
   req.user = user;
   next();
 });

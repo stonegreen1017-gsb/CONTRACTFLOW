@@ -8,6 +8,7 @@ import { hashPassword } from '../utils/password.js';
 import { normalizePhone } from '../utils/phone.js';
 import { publicUser } from '../lib/serialize.js';
 import { parseId } from '../lib/params.js';
+import { logAudit } from '../lib/audit.js';
 
 export const usersRouter = Router();
 
@@ -102,6 +103,13 @@ usersRouter.post(
       }
       throw err;
     }
+
+    await logAudit(req, {
+      action: 'user_created',
+      targetType: 'user',
+      targetId: rows[0].id,
+      summary: `Added ${rows[0].role} ${rows[0].name}`,
+    });
     res.status(201).json({ user: publicUser(rows[0]) });
   })
 );
@@ -136,6 +144,9 @@ usersRouter.patch(
           : null;
     const passwordHash = body.password ? await hashPassword(body.password) : existing.password_hash;
 
+    // A password set by the office also ends every open session of that user.
+    const bumpSession = body.password ? 1 : 0;
+
     let rows;
     try {
       ({ rows } = await query(
@@ -147,6 +158,7 @@ usersRouter.patch(
                 country_code = $6,
                 password_hash = $7,
                 is_active = $8,
+                token_version = token_version + $9,
                 updated_at = now()
           WHERE id = $1
           RETURNING *`,
@@ -159,6 +171,7 @@ usersRouter.patch(
           countryCode,
           passwordHash,
           body.isActive ?? existing.is_active,
+          bumpSession,
         ]
       ));
     } catch (err) {
@@ -167,6 +180,28 @@ usersRouter.patch(
       }
       throw err;
     }
+
+    // Say what changed, without ever writing a password into the log.
+    const changes = [];
+    if (body.name !== undefined && body.name !== existing.name) changes.push('name');
+    if (body.username !== undefined && (body.username || null) !== existing.username) changes.push('username');
+    if (body.email !== undefined && (body.email || null) !== existing.email) changes.push('email');
+    if (body.phone !== undefined && phone !== existing.phone) changes.push('phone');
+    if (body.isActive !== undefined && body.isActive !== existing.is_active) {
+      changes.push(body.isActive ? 'reactivated' : 'deactivated');
+    }
+    if (body.password) changes.push('password reset');
+
+    await logAudit(req, {
+      action: 'user_updated',
+      targetType: 'user',
+      targetId: id,
+      summary: `Edited ${existing.role} ${rows[0].name}${
+        changes.length ? ` (${changes.join(', ')})` : ''
+      }`,
+      details: { fields: changes },
+    });
+
     res.json({ user: publicUser(rows[0]) });
   })
 );
@@ -182,6 +217,12 @@ usersRouter.post(
       [id]
     );
     if (!rows[0]) throw new ApiError(404, 'User not found');
+    await logAudit(req, {
+      action: 'user_deactivated',
+      targetType: 'user',
+      targetId: id,
+      summary: `Deactivated ${rows[0].role} ${rows[0].name}`,
+    });
     res.json({ user: publicUser(rows[0]) });
   })
 );
@@ -196,6 +237,12 @@ usersRouter.post(
       [id]
     );
     if (!rows[0]) throw new ApiError(404, 'User not found');
+    await logAudit(req, {
+      action: 'user_activated',
+      targetType: 'user',
+      targetId: id,
+      summary: `Activated ${rows[0].role} ${rows[0].name}`,
+    });
     res.json({ user: publicUser(rows[0]) });
   })
 );
