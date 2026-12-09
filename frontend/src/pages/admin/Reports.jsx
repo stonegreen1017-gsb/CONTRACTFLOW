@@ -245,7 +245,7 @@ export default function Reports() {
             Generate
           </Button>
         </div>
-        <div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap">
+        <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
           <Button variant="secondary" disabled={loading} onClick={() => download('pdf')}>
             Export PDF
           </Button>
