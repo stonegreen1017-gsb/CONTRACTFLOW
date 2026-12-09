@@ -170,7 +170,7 @@ async function assertPlannedWorkFits(contractId, startDate, dueDate) {
     if (r.days_after > 0) parts.push(`${r.days_after} planned crew day${r.days_after === 1 ? '' : 's'}`);
     throw new ApiError(
       400,
-      `You cannot move the due date to ${due}: ${parts.join(' and ')} come after that date. Change them first.`
+      `You cannot move the due date to ${due}. These come after that date: ${parts.join(' and ')}. Change them first.`
     );
   }
   if (r.tasks_before > 0 || r.days_before > 0) {
@@ -179,7 +179,7 @@ async function assertPlannedWorkFits(contractId, startDate, dueDate) {
     if (r.days_before > 0) parts.push(`${r.days_before} planned crew day${r.days_before === 1 ? '' : 's'}`);
     throw new ApiError(
       400,
-      `You cannot move the start date to ${start}: ${parts.join(' and ')} come before that date. Change them first.`
+      `You cannot move the start date to ${start}. These come before that date: ${parts.join(' and ')}. Change them first.`
     );
   }
 }
