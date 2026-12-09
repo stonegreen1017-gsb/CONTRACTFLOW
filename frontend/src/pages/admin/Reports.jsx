@@ -1,12 +1,26 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api/client.js';
-import { Button, Card, ErrorText, Field, Input, Select, Spinner, StatusBadge } from '../../components/ui.jsx';
+import { Button, Card, ErrorText, Field, Select, Spinner } from '../../components/ui.jsx';
 import { formatDate } from '../../lib/format.js';
 
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
+
+// The last 12 months, newest first, so older months can be reported on too.
+function recentMonths(count = 12) {
+  const now = new Date();
+  const list = [];
+  for (let i = 0; i < count; i += 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    list.push({
+      value: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`,
+      label: `${MONTHS[d.getMonth()]} ${d.getFullYear()}`,
+    });
+  }
+  return list;
+}
 
 function statusLabel(status) {
   return { pending: 'Pending', in_progress: 'In Progress', completed: 'Completed', overdue: 'Overdue' }[status] || status;
@@ -36,7 +50,9 @@ function kpis(group) {
 
 export default function Reports() {
   const todayBadge = new Date().toISOString().slice(0, 7);
+  const monthOptions = useMemo(() => recentMonths(12), []);
   const [month, setMonth] = useState(todayBadge);
+  const [reload, setReload] = useState(0);
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -58,9 +74,10 @@ export default function Reports() {
     return () => {
       active = false;
     };
-  }, [month]);
+  }, [month, reload]);
 
-  const relativeLabel = month === todayBadge ? 'This month' : `${month} · ${new Date(month).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}`;
+  const monthLabel = monthOptions.find((o) => o.value === month)?.label || month;
+  const relativeLabel = month === todayBadge ? 'This month' : monthLabel;
 
   const workersRows = report
     ? report.workers
@@ -116,7 +133,7 @@ export default function Reports() {
           </thead>
           <tbody>
             {rows.map((row, r) => (
-              <tr key={row[0]}>
+              <tr key={r}>
                 {row.map((cell, i) => (
                   <td key={i} className={`px-3 py-2 border-b border-slate-100 text-left ${(i % 2 === 0) ? 'bg-slate-50/40 font-medium text-slate-900' : ''}`}>
                     {cell}
@@ -144,14 +161,16 @@ export default function Reports() {
             onChange={(e) => setMonth(e.target.value)}
             className="w-48 sm:w-56"
           >
-            {monthNames.map((m, i) => (
-              <option key={m} value={`${new Date().getFullYear()}-${String(i + 1).padStart(2, '0')}`}>
-                {m} {new Date().getFullYear()}
+            {monthOptions.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
               </option>
             ))}
           </Select>
         </Field>
-        <Button disabled={loading}>Generate</Button>
+        <Button disabled={loading} onClick={() => setReload((n) => n + 1)}>
+          Generate
+        </Button>
         <Button variant="secondary" disabled={loading} onClick={() => download('pdf', 'pdf')}>
           Export PDF
         </Button>
