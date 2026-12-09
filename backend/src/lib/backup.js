@@ -5,8 +5,8 @@ import { mkdir, writeFile, readdir, unlink, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { query } from '../db/index.js';
 
-// How many daily files to keep on disk when the host keeps a disk.
-const KEEP = 14;
+// How long to keep the nightly files on disk: two months.
+const KEEP_DAYS = Number(process.env.BACKUP_KEEP_DAYS) || 62;
 
 function quote(name) {
   return `"${String(name).replace(/"/g, '""')}"`;
@@ -59,10 +59,26 @@ export async function writeBackup(dir = process.env.BACKUP_DIR || 'backups') {
   return { ...file, path: join(dir, file.name) };
 }
 
-async function pruneBackups(dir) {
-  const files = (await readdir(dir)).filter((f) => f.startsWith('ContractFlow-backup-')).sort();
-  const extra = files.slice(0, Math.max(0, files.length - KEEP));
-  for (const f of extra) await unlink(join(dir, f)).catch(() => {});
+// Reads the date back out of a file name we made with backupStamp().
+function stampDate(name) {
+  const m = /^ContractFlow-backup-(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})\.json\.gz$/.exec(name);
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+}
+
+// Drops files older than KEEP_DAYS so two months of history stays.
+export async function pruneBackups(dir) {
+  const cutoff = Date.now() - KEEP_DAYS * 24 * 60 * 60 * 1000;
+  const files = (await readdir(dir)).filter((f) => f.startsWith('ContractFlow-backup-'));
+  let removed = 0;
+  for (const f of files) {
+    const when = stampDate(f);
+    if (when && when.getTime() < cutoff) {
+      await unlink(join(dir, f)).catch(() => {});
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 // Puts a backup file back into the database. Destructive: the tables in the

@@ -223,6 +223,16 @@ export default function Reports() {
     a.remove();
   }
 
+  // One click for the monthly save: all data in a single file.
+  function downloadBackup() {
+    const a = document.createElement('a');
+    a.href = '/api/backups/download';
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
   return (
     <div className="space-y-5">
       <div>
@@ -256,6 +266,16 @@ export default function Reports() {
             Export Excel
           </Button>
         </div>
+      </div>
+
+      <div className="flex flex-col gap-3 rounded-xl bg-white p-3 ring-1 ring-slate-200 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-sm font-medium text-slate-900">Data backup</p>
+          <p className="text-xs text-slate-500">All data in one file. Save a copy when you collect the report.</p>
+        </div>
+        <Button variant="secondary" onClick={downloadBackup} className="w-full sm:w-auto">
+          Download backup
+        </Button>
       </div>
 
       <ErrorText>{error}</ErrorText>
