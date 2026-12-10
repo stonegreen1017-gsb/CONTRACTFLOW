@@ -4,8 +4,9 @@ import { query } from '../db/index.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { csrfProtect } from '../middleware/csrf.js';
 import { asyncHandler, ApiError } from '../middleware/error.js';
-import { CONTRACT_STATUS_SQL, checkInsideContract } from '../lib/serialize.js';
+import { CONTRACT_STATUS_SQL, checkInsideContract, localToday } from '../lib/serialize.js';
 import { notifyLater } from '../lib/notifications.js';
+import { notifyUserLater } from '../lib/app-notify.js';
 import { config } from '../config.js';
 
 export const calendarRouter = Router();
@@ -14,12 +15,6 @@ calendarRouter.use(requireAuth);
 
 const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the format YYYY-MM-DD');
 
-function todayIso() {
-  const d = new Date();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${d.getFullYear()}-${month}-${day}`;
-}
 
 const rangeSchema = z.object({
   from: isoDay,
@@ -57,13 +52,16 @@ calendarRouter.get(
                           FROM contract_assignments ca2
                           JOIN users w ON w.id = ca2.user_id
                          WHERE ca2.contract_id = c.id), '') AS worker_names,
-              COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id), 0)::int AS task_total,
               COALESCE((SELECT COUNT(*) FROM tasks t
-                         WHERE t.contract_id = c.id AND t.status = 'completed'), 0)::int AS task_done
+                         WHERE t.contract_id = c.id AND t.deleted_at IS NULL), 0)::int AS task_total,
+              COALESCE((SELECT COUNT(*) FROM tasks t
+                         WHERE t.contract_id = c.id AND t.deleted_at IS NULL
+                           AND t.status = 'completed'), 0)::int AS task_done
          FROM contract_assignments ca
          JOIN contracts c ON c.id = ca.contract_id
          JOIN users u ON u.id = ca.user_id
         WHERE COALESCE(ca.scheduled_date, c.start_date, c.due_date) BETWEEN $1 AND $2
+          AND c.deleted_at IS NULL
           ${contractFilter}
         ORDER BY COALESCE(ca.scheduled_date, c.start_date, c.due_date), c.title`,
       contractParams
@@ -83,6 +81,7 @@ calendarRouter.get(
          FROM tasks t
          JOIN contracts c ON c.id = t.contract_id
         WHERE t.due_date BETWEEN $1 AND $2
+          AND t.deleted_at IS NULL AND c.deleted_at IS NULL
           ${taskFilter}
         ORDER BY t.due_date, t.title`,
       taskParams
@@ -93,24 +92,32 @@ calendarRouter.get(
     let overdueFilter = '';
     if (target) {
       overdueParams.push(target);
-      overdueFilter = `AND EXISTS (SELECT 1 FROM contract_assignments ca
-                                     WHERE ca.contract_id = c.id AND ca.user_id = $1)`;
+      // A worker may hold only tasks on a contract, with no contract-level
+      // assignment, so both ways of being on the job count here.
+      overdueFilter = `AND (EXISTS (SELECT 1 FROM contract_assignments ca
+                                      WHERE ca.contract_id = c.id AND ca.user_id = $1)
+                           OR EXISTS (SELECT 1 FROM tasks t
+                                        JOIN task_assignments ta ON ta.task_id = t.id
+                                       WHERE t.contract_id = c.id AND ta.user_id = $1
+                                         AND t.deleted_at IS NULL))`;
     }
 
     const { rows: overdueRows } = await query(
       `SELECT c.id AS contract_id, c.title, c.client_name, c.due_date,
               ${CONTRACT_STATUS_SQL('c')} AS status,
               COALESCE((SELECT COUNT(*) FROM tasks t
-                         WHERE t.contract_id = c.id AND t.status <> 'completed'), 0)::int AS open_tasks
+                         WHERE t.contract_id = c.id AND t.deleted_at IS NULL
+                           AND t.status <> 'completed'), 0)::int AS open_tasks
          FROM contracts c
-        WHERE ${CONTRACT_STATUS_SQL('c')} = 'overdue'
+        WHERE c.deleted_at IS NULL
+          AND ${CONTRACT_STATUS_SQL('c')} = 'overdue'
           ${overdueFilter}
         ORDER BY c.due_date NULLS LAST
         LIMIT 50`,
       overdueParams
     );
 
-    const today = todayIso();
+    const today = localToday();
     const events = [];
 
     for (const r of contractRows) {
@@ -209,6 +216,7 @@ calendarRouter.get(
              JOIN contracts c ON c.id = ca.contract_id
             WHERE ca.user_id = u.id
               AND ca.scheduled_date = $1::date
+              AND c.deleted_at IS NULL
               AND ($3::int IS NULL OR c.id <> $3)
          ), '[]'::json) AS contracts,
          COALESCE((
@@ -224,6 +232,7 @@ calendarRouter.get(
              JOIN contracts c2 ON c2.id = t.contract_id
             WHERE ta.user_id = u.id
               AND t.due_date = $1::date
+              AND t.deleted_at IS NULL AND c2.deleted_at IS NULL
               AND t.status <> 'completed'
          ), '[]'::json) AS tasks
        FROM picked p
@@ -267,7 +276,7 @@ calendarRouter.patch(
 
     // A moved crew day must stay inside the contract's own window.
     const { rows: cRows } = await query(
-      'SELECT start_date, due_date FROM contracts WHERE id = $1',
+      'SELECT start_date, due_date FROM contracts WHERE id = $1 AND deleted_at IS NULL',
       [contractId]
     );
     if (!cRows[0]) throw new ApiError(404, 'Contract not found');
@@ -286,7 +295,8 @@ calendarRouter.patch(
     const moved = rows[0];
     if (!moved) throw new ApiError(404, 'That work is not assigned to this worker');
 
-    // Tell the worker their day changed.
+    // Tell the worker their day changed: WhatsApp when it is on, and always in
+    // the app's bell.
     notifyLater({
       userId,
       template: 'contract_assigned',
@@ -297,6 +307,15 @@ calendarRouter.patch(
         clientName: moved.client_name,
         scheduledDate: date,
       },
+    });
+    notifyUserLater({
+      userId,
+      kind: 'contract_updated',
+      title: 'Your work day changed',
+      body: `${moved.client_name} — ${moved.title} is now planned for ${date}.`,
+      link: `/my-work/${contractId}`,
+      relatedType: 'contract',
+      relatedId: contractId,
     });
 
     res.json({ ok: true, contractId, userId, date });

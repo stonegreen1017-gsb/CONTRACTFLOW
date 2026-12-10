@@ -20,8 +20,31 @@ export function statusBadgeClass(status) {
 
 // ---- Date helpers ---------------------------------------------------------
 
-// Today's date in the *browser's* calendar, as YYYY-MM-DD.
+// The office timezone, sent by the server with /api/me. Until it arrives the
+// phone's own clock is a fine fallback.
+let businessTz = null;
+
+export function setBusinessTz(tz) {
+  businessTz = tz || null;
+}
+
+// Today's date in the office calendar, as YYYY-MM-DD.
 export function todayISO() {
+  if (businessTz) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: businessTz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      })
+        .formatToParts(new Date())
+        .reduce((acc, p) => (p.type === 'literal' ? acc : { ...acc, [p.type]: p.value }), {});
+      return `${parts.year}-${parts.month}-${parts.day}`;
+    } catch {
+      // Fall through to the phone clock.
+    }
+  }
   const d = new Date();
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
@@ -61,13 +84,10 @@ export function formatDateTime(value) {
 }
 
 export function isOverdue(value, completed) {
-  if (completed) return false;
-  const d = parseDate(value);
-  if (!d) return false;
-  d.setHours(0, 0, 0, 0);
-  const t = new Date();
-  t.setHours(0, 0, 0, 0);
-  return d < t;
+  if (completed || !value) return false;
+  // Compare calendar days on the office clock. A phone in another timezone
+  // must not paint a job red a day early.
+  return String(value).slice(0, 10) < todayISO();
 }
 
 export { api };

@@ -22,18 +22,22 @@ const KIND_ICON = {
 export function useNotifications() {
   const [items, setItems] = useState([]);
   const [unread, setUnread] = useState(0);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [toasts, setToasts] = useState([]);
   const maxSeen = useRef(null);
 
-  const load = useCallback(async ({ quiet = false } = {}) => {
-    if (!quiet) setLoading((v) => (items.length === 0 ? true : v));
+  const load = useCallback(async ({ quiet = false, offset = 0, append = false } = {}) => {
+    if (!quiet && !append) setLoading((v) => (items.length === 0 ? true : v));
     try {
-      const data = await api('/notifications?limit=50');
+      const data = await api(`/notifications?limit=50&offset=${offset}`);
       const list = data.notifications || [];
-      setItems(list);
+      setItems((prev) => (append ? [...prev, ...list] : list));
       setUnread(data.unreadCount || 0);
+      setTotal(data.total ?? list.length);
 
+      if (append) return;
       const newest = list.reduce((max, n) => Math.max(max, Number(n.id)), 0);
       if (maxSeen.current === null) {
         // First load: what was already there should not pop up again.
@@ -51,6 +55,18 @@ export function useNotifications() {
       setLoading(false);
     }
   }, [items.length]);
+
+  // Older notifications are fetched on request, so the panel does not stop at
+  // the newest 50 with no way back.
+  const loadMore = useCallback(async () => {
+    if (loadingMore) return;
+    setLoadingMore(true);
+    try {
+      await load({ offset: items.length, append: true });
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [items.length, loadingMore, load]);
 
   useEffect(() => {
     load();
@@ -89,7 +105,19 @@ export function useNotifications() {
     }
   }, []);
 
-  return { items, unread, loading, toasts, load, markRead, dismissToast };
+  return {
+    items,
+    unread,
+    total,
+    hasMore: items.length < total,
+    loading,
+    loadingMore,
+    loadMore,
+    toasts,
+    load,
+    markRead,
+    dismissToast,
+  };
 }
 
 export function NotificationBell({ unread, onClick }) {
@@ -158,7 +186,17 @@ function NotificationRow({ item, onOpen }) {
   );
 }
 
-export function NotificationPanel({ open, onClose, items, unread, loading, markRead }) {
+export function NotificationPanel({
+  open,
+  onClose,
+  items,
+  unread,
+  loading,
+  markRead,
+  hasMore,
+  loadingMore,
+  onLoadMore,
+}) {
   const navigate = useNavigate();
 
   function openItem(item) {
@@ -204,6 +242,20 @@ export function NotificationPanel({ open, onClose, items, unread, loading, markR
           {items.map((item) => (
             <NotificationRow key={item.id} item={item} onOpen={openItem} />
           ))}
+          {hasMore && (
+            <div className="pt-1">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="w-full"
+                onClick={onLoadMore}
+                disabled={loadingMore}
+              >
+                {loadingMore ? 'Loading…' : 'Show older'}
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </Modal>

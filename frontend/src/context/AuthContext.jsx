@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { api } from '../api/client.js';
+import { setBusinessTz } from '../lib/format.js';
 
 const AuthContext = createContext(null);
 
@@ -9,7 +10,10 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     api('/me')
-      .then((data) => setUser(data.user))
+      .then((data) => {
+        setUser(data.user);
+        setBusinessTz(data.tz);
+      })
       .catch(() => setUser(null))
       .finally(() => setLoading(false));
   }, []);
@@ -23,13 +27,31 @@ export function AuthProvider({ children }) {
   }, []);
 
   // `identifier` is the username the office handed out (admins may also use
-  // their email or phone number).
-  const login = useCallback(async (identifier, password) => {
+  // their email or phone number). `expectedRole` is the tab the person picked:
+  // a mismatched account is refused before it can reach the app, so the login
+  // screen never flashes another page on the way.
+  const login = useCallback(async (identifier, password, expectedRole) => {
     const data = await api('/auth/login', {
       method: 'POST',
       body: { identifier, password },
     });
+
+    if (expectedRole && data.user.role !== expectedRole) {
+      // Close the session we just opened, then report the mismatch.
+      try {
+        await api('/auth/logout', { method: 'POST' });
+      } catch {
+        // Nothing to clean up if the session is already gone.
+      }
+      throw new Error(
+        expectedRole === 'admin'
+          ? 'That is a worker account. Use the Worker tab to sign in.'
+          : 'That is an admin account. Use the Admin tab to sign in.'
+      );
+    }
+
     setUser(data.user);
+    setBusinessTz(data.tz);
     return data.user;
   }, []);
 

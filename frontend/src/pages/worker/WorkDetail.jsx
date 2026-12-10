@@ -13,6 +13,9 @@ import {
   Textarea,
 } from '../../components/ui.jsx';
 import { formatDate, isOverdue } from '../../lib/format.js';
+import { queueTick, queuedFor, isNetworkError, readQueue } from '../../lib/offline.js';
+import { saveCache, readCache } from '../../lib/cache.js';
+import { useAuth } from '../../context/AuthContext.jsx';
 
 function CheckIcon() {
   return (
@@ -22,52 +25,134 @@ function CheckIcon() {
   );
 }
 
+// One task ticked or unticked, applied to the page before the server answers.
+function applyTick(detail, taskId, completed) {
+  if (!detail) return detail;
+  const tasks = detail.tasks.map((t) =>
+    t.id === taskId
+      ? { ...t, completed, completedAt: completed ? new Date().toISOString() : null }
+      : t
+  );
+  const done = tasks.filter((t) => t.completed).length;
+  return {
+    ...detail,
+    tasks,
+    progress: {
+      total: tasks.length,
+      completed: done,
+      percent: tasks.length === 0 ? 0 : Math.round((done / tasks.length) * 100),
+    },
+  };
+}
+
+// Saved ticks that have not reached the server yet sit on top of server data.
+function overlayQueue(detail, userId) {
+  const queued = readQueue(userId);
+  return queued.reduce((acc, item) => applyTick(acc, item.taskId, item.completed), detail);
+}
+
+function NoteAuthor({ note }) {
+  const label = note.isOwn ? 'You' : note.authorName;
+  const kind = note.visibility === 'all' ? 'Office' : 'Only the office can see this';
+  return (
+    <p className="text-xs font-medium text-slate-500">
+      {label}
+      <span className="font-normal text-slate-400"> · {kind} · {formatDate(note.createdAt)}</span>
+    </p>
+  );
+}
+
 // A worker's interactive checklist for one contract: tick tasks, leave notes,
-// and mark the whole contract done.
+// and mark the whole contract done. Ticks made without a network are saved on
+// the phone and sent later.
 export default function WorkDetail() {
   const { id } = useParams();
+  const { user } = useAuth();
 
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [offlineCopy, setOfflineCopy] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState(null);
   const [markingDone, setMarkingDone] = useState(false);
   const [accepting, setAccepting] = useState(false);
+  const [savedOffline, setSavedOffline] = useState(false);
 
   const [noteTarget, setNoteTarget] = useState(null); // { taskId, label }
   const [noteText, setNoteText] = useState('');
   const [noteError, setNoteError] = useState('');
   const [savingNote, setSavingNote] = useState(false);
 
+  async function reload() {
+    const data = await api(`/me/work/${id}`);
+    saveCache(`work_${id}`, data);
+    setOfflineCopy(false);
+    setDetail(overlayQueue(data, user?.id));
+    return data;
+  }
+
   useEffect(() => {
     let active = true;
     setLoading(true);
     api(`/me/work/${id}`)
       .then((data) => {
-        if (active) setDetail(data);
+        if (!active) return;
+        saveCache(`work_${id}`, data);
+        setOfflineCopy(false);
+        setDetail(overlayQueue(data, user?.id));
       })
       .catch((err) => {
-        if (active) setError(err.message);
+        if (!active) return;
+        // No signal on a reload: use the last copy saved on this phone.
+        if (isNetworkError(err)) {
+          const cached = readCache(`work_${id}`);
+          if (cached) {
+            setDetail(overlayQueue(cached, user?.id));
+            setOfflineCopy(true);
+            setError('');
+            return;
+          }
+        }
+        setError(err.message);
       })
       .finally(() => {
         if (active) setLoading(false);
       });
+
+    // When saved ticks go out, show what the server now holds.
+    const onSynced = () => {
+      reload().catch(() => {});
+    };
+    window.addEventListener('cf:synced', onSynced);
+    window.addEventListener('online', onSynced);
     return () => {
       active = false;
+      window.removeEventListener('cf:synced', onSynced);
+      window.removeEventListener('online', onSynced);
     };
-  }, [id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, user?.id]);
 
   async function toggleTask(task) {
+    const next = !task.completed;
     setBusyTaskId(task.id);
     setError('');
     try {
       const data = await api(`/me/tasks/${task.id}`, {
         method: 'PATCH',
-        body: { completed: !task.completed },
+        body: { completed: next },
       });
-      setDetail(data);
+      setDetail(overlayQueue(data, user?.id));
+      setSavedOffline(false);
     } catch (err) {
-      setError(err.message);
+      if (isNetworkError(err)) {
+        // No signal: keep the tick on this phone and send it later.
+        queueTick(task.id, next, user?.id);
+        setDetail((prev) => applyTick(prev, task.id, next));
+        setSavedOffline(true);
+      } else {
+        setError(err.message);
+      }
     } finally {
       setBusyTaskId(null);
     }
@@ -88,7 +173,7 @@ export default function WorkDetail() {
         method: 'POST',
         body: { message: noteText, taskId: noteTarget.taskId },
       });
-      setDetail(data);
+      setDetail(overlayQueue(data, user?.id));
       setNoteTarget(null);
     } catch (err) {
       setNoteError(err.message);
@@ -102,7 +187,7 @@ export default function WorkDetail() {
     setError('');
     try {
       const data = await api(`/me/contracts/${id}/accept`, { method: 'POST' });
-      setDetail(data);
+      setDetail(overlayQueue(data, user?.id));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -118,7 +203,7 @@ export default function WorkDetail() {
     setError('');
     try {
       const data = await api(`/me/contracts/${id}/complete`, { method: 'POST' });
-      setDetail(data);
+      setDetail(overlayQueue(data, user?.id));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -139,6 +224,7 @@ export default function WorkDetail() {
   const { contract, tasks, feedback, progress } = detail;
   const contractNotes = feedback.filter((f) => !f.taskId);
   const notesFor = (taskId) => feedback.filter((f) => f.taskId === taskId);
+  const client = contract.client || null;
 
   return (
     <div className="space-y-4">
@@ -174,7 +260,46 @@ export default function WorkDetail() {
         <ProgressBar percent={progress.percent} />
       </Card>
 
+      {/* The place and the person to call on the day. */}
+      {client && (client.address || client.phone) && (
+        <Card className="space-y-1">
+          <h2 className="text-sm font-semibold text-slate-900">Site details</h2>
+          {client.address && (
+            <p className="text-sm text-slate-700">{client.address}</p>
+          )}
+          <div className="flex flex-wrap gap-3 pt-1">
+            {client.phone && (
+              <a href={`tel:${client.phone}`} className="text-sm font-medium text-slate-900 underline">
+                Call {client.phone}
+              </a>
+            )}
+            {client.address && (
+              <a
+                href={`https://maps.google.com/?q=${encodeURIComponent(client.address)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="text-sm font-medium text-slate-900 underline"
+              >
+                Open in Maps
+              </a>
+            )}
+          </div>
+        </Card>
+      )}
+
       <ErrorText>{error}</ErrorText>
+
+      {offlineCopy && (
+        <p className="rounded-xl bg-slate-100 px-4 py-3 text-center text-sm font-medium text-slate-700 ring-1 ring-slate-200">
+          Offline copy. Ticks are saved on this phone and sent when you are back online.
+        </p>
+      )}
+
+      {savedOffline && (
+        <p className="rounded-xl bg-amber-50 px-4 py-3 text-center text-sm font-medium text-amber-800 ring-1 ring-amber-200">
+          Saved on this phone. The tick will send when you are back online.
+        </p>
+      )}
 
       {contract.manuallyClosed && (
         <p className="rounded-xl bg-slate-100 px-4 py-3 text-center text-sm font-medium text-slate-700 ring-1 ring-slate-200">
@@ -214,16 +339,17 @@ export default function WorkDetail() {
           {tasks.map((task) => {
             const overdue = isOverdue(task.dueDate, task.completed);
             const taskNotes = notesFor(task.id);
+            const waiting = !!queuedFor(task.id, user?.id);
             return (
               <Card key={task.id} className={`space-y-2 ${overdue ? 'ring-red-300' : ''}`}>
                 <div className="flex items-start gap-3">
                   <button
                     type="button"
                     onClick={() => toggleTask(task)}
-                    disabled={busyTaskId === task.id}
+                    disabled={contract.manuallyClosed || busyTaskId === task.id}
                     aria-pressed={task.completed}
                     aria-label={task.completed ? 'Mark as not done' : 'Mark as done'}
-                    className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border-2 transition ${
+                    className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border-2 transition disabled:cursor-not-allowed ${
                       task.completed
                         ? 'border-emerald-500 bg-emerald-500 text-white'
                         : 'border-slate-300 bg-white text-transparent hover:border-slate-400'
@@ -245,6 +371,9 @@ export default function WorkDetail() {
                       {overdue ? 'Overdue · due ' : 'Due '}
                       {formatDate(task.dueDate)}
                     </p>
+                    {waiting && (
+                      <p className="mt-1 text-xs font-medium text-amber-700">Waiting to send…</p>
+                    )}
                   </div>
                 </div>
 
@@ -252,9 +381,7 @@ export default function WorkDetail() {
                   <div className="ml-11 space-y-1.5">
                     {taskNotes.map((f) => (
                       <div key={f.id} className="rounded-lg bg-slate-50 px-3 py-2">
-                        <p className="text-xs font-medium text-slate-500">
-                          {f.authorName} · {formatDate(f.createdAt)}
-                        </p>
+                        <NoteAuthor note={f} />
                         <p className="text-sm text-slate-700">{f.message}</p>
                       </div>
                     ))}
@@ -272,20 +399,22 @@ export default function WorkDetail() {
         </div>
       )}
 
-      {progress.percent < 100 ? (
-        <Button
-          size="lg"
-          className="w-full"
-          onClick={markDone}
-          disabled={markingDone || tasks.length === 0}
-        >
-          {markingDone ? <Spinner className="h-5 w-5" /> : 'Mark contract done'}
-        </Button>
-      ) : (
-        <p className="rounded-xl bg-emerald-50 px-4 py-3 text-center text-sm font-medium text-emerald-700 ring-1 ring-emerald-200">
-          All your tasks are done. Nice work!
-        </p>
-      )}
+      {/* A closed contract takes no more work, so the button is gone. */}
+      {!contract.manuallyClosed &&
+        (progress.percent < 100 ? (
+          <Button
+            size="lg"
+            className="w-full"
+            onClick={markDone}
+            disabled={markingDone || tasks.length === 0}
+          >
+            {markingDone ? <Spinner className="h-5 w-5" /> : 'Mark contract done'}
+          </Button>
+        ) : (
+          <p className="rounded-xl bg-emerald-50 px-4 py-3 text-center text-sm font-medium text-emerald-700 ring-1 ring-emerald-200">
+            All your tasks are done. Nice work!
+          </p>
+        ))}
 
       <div className="flex items-center justify-between pt-2">
         <h2 className="text-base font-semibold text-slate-900">Contract notes</h2>
@@ -302,10 +431,7 @@ export default function WorkDetail() {
         <div className="space-y-2">
           {contractNotes.map((f) => (
             <Card key={f.id} className="space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-medium text-slate-700">{f.authorName}</span>
-                <span>{formatDate(f.createdAt)}</span>
-              </div>
+              <NoteAuthor note={f} />
               <p className="text-sm text-slate-700">{f.message}</p>
             </Card>
           ))}
@@ -326,6 +452,9 @@ export default function WorkDetail() {
             autoFocus
             required
           />
+          <p className="text-xs text-slate-500">
+            Only you and the office can read this note. The rest of the crew cannot.
+          </p>
           <ErrorText>{noteError}</ErrorText>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setNoteTarget(null)}>

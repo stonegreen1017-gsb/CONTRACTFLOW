@@ -1,4 +1,6 @@
 // Error helpers shared by every route.
+import { sendAlert } from '../lib/alerts.js';
+
 export class ApiError extends Error {
   constructor(status, message, details) {
     super(message);
@@ -40,5 +42,11 @@ export function errorHandler(err, req, res, _next) {
     return res.status(400).json({ error: 'Some required details are missing.' });
   }
   console.error(err);
+  // Something broke that we did not plan for: tell the webhook so it is seen
+  // without waiting for a worker to complain.
+  sendAlert('error', `API error on ${req.method} ${req.originalUrl}`, {
+    error: err?.message,
+    where: String(err?.stack || '').split('\n')[1]?.trim(),
+  });
   res.status(500).json({ error: 'Internal server error' });
 }

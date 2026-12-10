@@ -26,6 +26,48 @@ const loginSchema = z.object({
   password: z.string().min(1, 'Enter your password'),
 });
 
+// Per-account lockout. The IP limit above stops one machine from guessing many
+// names; this stops many machines from guessing one account. Kept in memory:
+// one server process, and a restart clears it.
+const MAX_FAILURES = 5;
+const LOCK_MS = 15 * 60 * 1000;
+const failures = new Map();
+
+// A real bcrypt hash, compared when the name does not exist, so a missing
+// account does not answer faster than a wrong password.
+const DUMMY_HASH = '$2a$12$gf28ojmGOFHjd/eApoA.8uJrHd2oGUkOBeMF5uTHPs1Oy09czv5kq';
+
+function failureKey(identifier) {
+  return String(identifier || '').trim().toLowerCase().slice(0, 80);
+}
+
+function isLocked(identifier) {
+  const key = failureKey(identifier);
+  const item = failures.get(key);
+  if (!item) return false;
+  if (Date.now() - item.first > LOCK_MS) {
+    failures.delete(key);
+    return false;
+  }
+  return item.count >= MAX_FAILURES;
+}
+
+function noteFailure(identifier) {
+  const key = failureKey(identifier);
+  const now = Date.now();
+  const item = failures.get(key);
+  if (!item || now - item.first > LOCK_MS) failures.set(key, { count: 1, first: now });
+  else item.count += 1;
+  // Do not let a flood of made-up names fill memory.
+  if (failures.size > 2000) {
+    for (const [k, v] of failures) if (now - v.first > LOCK_MS) failures.delete(k);
+  }
+}
+
+function clearFailures(identifier) {
+  failures.delete(failureKey(identifier));
+}
+
 function sessionCookieOptions() {
   return {
     httpOnly: true,
@@ -45,7 +87,7 @@ function startSession(res, user) {
   const csrf = csrfTokenGenerator();
   res.cookie(config.csrfCookieName, csrf, { ...sessionCookieOptions(), httpOnly: false });
 
-  return { user: publicUser(user), csrfToken: csrf };
+  return { user: publicUser(user), csrfToken: csrf, tz: config.businessTz };
 }
 
 // ------------------------------------------------------------------
@@ -58,6 +100,10 @@ authRouter.post(
   loginLimiter,
   asyncHandler(async (req, res) => {
     const { identifier, password } = loginSchema.parse(req.body);
+
+    if (isLocked(identifier)) {
+      throw new ApiError(429, 'Too many failed attempts for this account. Try again in 15 minutes.');
+    }
 
     // Only treat the value as a phone number when it looks like one, so a
     // username such as "worker.1" never gets normalised into a phone.
@@ -75,18 +121,18 @@ authRouter.post(
     );
     const user = rows[0];
 
+    // Always run one bcrypt compare, even for a missing account, so the answer
+    // time does not tell an attacker which names exist.
+    const ok = await verifyPassword(password, user?.password_hash || DUMMY_HASH);
+
     // Same generic message for "no such user", "wrong password" and "disabled"
     // so we don't leak which accounts exist.
-    if (!user || !user.is_active || !user.password_hash) {
+    if (!user || !user.is_active || !user.password_hash || !ok) {
+      noteFailure(identifier);
       await recordFailedLogin(req, identifier);
       throw new ApiError(401, 'Incorrect username or password');
     }
-    const ok = await verifyPassword(password, user.password_hash);
-    if (!ok) {
-      await recordFailedLogin(req, identifier);
-      throw new ApiError(401, 'Incorrect username or password');
-    }
-
+    clearFailures(identifier);
     await writeAudit({
       userId: user.id,
       actorName: user.name,

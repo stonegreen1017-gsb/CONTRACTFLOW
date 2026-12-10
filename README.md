@@ -2,8 +2,9 @@
 
 A mobile-friendly contract & task manager for a small contracting company. The
 boss (admin) creates contracts and assigns the work; each worker gets a personal
-tap-first checklist, leaves notes, and marks work done. WhatsApp keeps everyone
-in the loop automatically.
+tap-first checklist, leaves notes, and marks work done. The in-app bell and the
+worker's **Today** screen keep everyone in the loop. WhatsApp is in the code but
+switched off by default (`WHATSAPP_ENABLED=false`).
 
 ## Roles
 
@@ -12,20 +13,30 @@ in the loop automatically.
 - Create / edit / delete contracts and their tasks
 - Assign tasks to one or more workers
 - Change dates or details, and close a contract by hand (e.g. the client calls it off) or reopen it
-- Manage workers: give each one a username and password, reset it later, deactivate
-- **Change log** page: who signed in, who changed what, and when (with a filter by kind)
+- **Clients** page: name, phone, site address and job history; pick a client on a contract
+- **Change log** page: who signed in, who changed what, what the crew ticked, and when (with a filter by kind)
+- **Undo for deletes**: a deleted contract or work item goes to an undo bin and can be restored
+- Office notes, either for the office only or visible to the crew
 - Change your own password from the sidebar; the new password ends every other session
 - A worker can be planned for at most **2 works a day**; at that point the assign screen warns and offers a review box to edit a work or postpone it to a free day
 - Contract status is derived from the tasks and dates; closing is the only manual override
 
 **Worker**
 - Signs in with the username and password the office created for them
-- "My Work" list of the contracts they are assigned to
+- **Today** screen: today's planned jobs, what is late, and what is due next
+- "My Work" list of open contracts, with a Done tab for the archive
 - Large tap checkboxes for their own tasks (overdue shown in red)
-- Add a note on a task or on the whole contract
+- Ticks made with no signal are saved on the phone and sent when it is back online
+- Add a note on a task or on the whole contract (only the office can read it)
 - "Mark contract done" to complete all of their remaining tasks at once
 
-## Notifications (WhatsApp)
+## Notifications
+
+The in-app bell is the live channel. It works with WhatsApp off, and it covers
+work assigned, work accepted, ticks, notes, contract edits, close/reopen, a
+moved crew day and the office's crew-visible notes.
+
+WhatsApp is optional. With it on, these messages are also sent:
 
 | Trigger | Recipient |
 |---|---|
@@ -39,9 +50,9 @@ in the loop automatically.
 | Overdue tasks (daily, 09:00) | assigned workers |
 | Tasks due tomorrow (daily, 09:00) | assigned workers |
 
-Every attempt is recorded in the `notifications_log` table (`queued → sent/failed`).
-With no provider configured the app runs in **dev mode**: messages are logged as
-`queued` and printed to the server console instead of being sent.
+Every attempt is recorded in the `notifications_log` table (`queued → sent/failed`)
+only when WhatsApp is enabled. While it is off, nothing is written there and the
+intended message is printed to the server console.
 
 ## Tech stack
 
@@ -121,6 +132,9 @@ at `/api`, so the whole app is reachable at `http://localhost:4000`.
 | `WHATSAPP_CLOUD_TOKEN` / `WHATSAPP_CLOUD_PHONE_NUMBER_ID` | WhatsApp Business Cloud API credentials |
 | `DISABLE_CRON` | `true` to turn off the built-in 09:00 scheduler |
 | `WORKER_DAILY_LIMIT` | Works a worker can be planned for in one day (default `2`) |
+| `BUSINESS_TZ` | The office timezone for "today", overdue and the 09:00 / 02:00 passes (default `Asia/Dubai`) |
+| `BACKUP_UPLOAD_URL` / `BACKUP_UPLOAD_TOKEN` | Send each backup file off the server with a plain HTTP PUT (blank = server copy only) |
+| `ALERT_WEBHOOK_URL` | One webhook that gets a short message when an error or a failed backup happens |
 
 ## Default accounts (from `npm run seed`)
 
@@ -226,6 +240,32 @@ working as before when your host stays awake.
 | frontend | `npm run dev` | Vite dev server |
 | frontend | `npm run build` | Production build to `frontend/dist` |
 | frontend | `npm run preview` | Preview the production build |
+| backend | `npm test` | Runs the API tests against a separate test database |
+
+## Tests
+
+The API tests run against a real PostgreSQL database and cover sign-in, roles,
+assignment, ticks, closed contracts, note privacy, undo, paging and a full
+backup/restore round trip. Create the test database once, then run them:
+
+```bash
+createdb -p 5433 contractflow_test
+npm test --prefix backend
+```
+
+Set `TEST_DATABASE_URL` to point at another database. The name must end in
+`_test`; the test file refuses to run otherwise. `.github/workflows/ci.yml` runs
+the same tests on every push and pull request.
+
+## Restore a backup
+
+1. Download the newest file, or copy it from the off-site bucket.
+2. Check what is inside: `npm run check-backup -- <file>`.
+3. Take the app offline so nobody writes during the restore.
+4. Run `CONFIRM_RESTORE=yes npm run restore -- <file>`. On production add
+   `ALLOW_PRODUCTION_RESTORE=yes` as well; the script refuses without both.
+5. Start the app again and sign in. A restore is one transaction: a failure
+   leaves the database as it was.
 
 ## Security notes
 

@@ -1,5 +1,5 @@
 import { query } from '../db/index.js';
-import { localToday, toDateOnly } from './serialize.js';
+import { localToday, toDateOnly, TODAY_SQL } from './serialize.js';
 
 // Recomputes a task's status from its assignments + due date.
 // - completed when every assignee has ticked it
@@ -11,7 +11,7 @@ export async function refreshTaskStatus(taskId) {
     `SELECT t.id, t.due_date,
             (SELECT COUNT(*) FROM task_assignments a WHERE a.task_id = t.id) AS assignee_count,
             (SELECT COUNT(*) FROM task_assignments a WHERE a.task_id = t.id AND a.is_completed) AS done_count
-       FROM tasks t WHERE t.id = $1`,
+       FROM tasks t WHERE t.id = $1 AND t.deleted_at IS NULL`,
     [taskId]
   );
   const t = rows[0];
@@ -48,14 +48,14 @@ export async function refreshContractStatus(contractId, actorId = null) {
        COUNT(*) FILTER (WHERE status = 'in_progress')::int AS in_progress,
        COUNT(*) FILTER (WHERE status <> 'completed'
                           AND due_date IS NOT NULL
-                          AND due_date < CURRENT_DATE)::int AS overdue
-     FROM tasks WHERE contract_id = $1`,
+                          AND due_date < ${TODAY_SQL})::int AS overdue
+     FROM tasks WHERE contract_id = $1 AND deleted_at IS NULL`,
     [contractId]
   );
   const r = rows[0] || { total: 0, done: 0, in_progress: 0, overdue: 0 };
 
   const { rows: cRows } = await query(
-    'SELECT status, due_date, status_override FROM contracts WHERE id = $1',
+    'SELECT status, due_date, status_override FROM contracts WHERE id = $1 AND deleted_at IS NULL',
     [contractId]
   );
   const contract = cRows[0];

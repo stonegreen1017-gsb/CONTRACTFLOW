@@ -18,6 +18,7 @@ import { notifyLater, isoDate } from '../lib/notifications.js';
 import { notifyUserLater } from '../lib/app-notify.js';
 import { parseId } from '../lib/params.js';
 import { logAudit } from '../lib/audit.js';
+import { assertActiveWorkers } from '../lib/assignees.js';
 
 export const contractsRouter = Router();
 
@@ -30,7 +31,9 @@ const dateSchema = z
   .nullish();
 
 const contractSchema = z.object({
-  clientName: z.string().trim().min(1, 'Client name is required'),
+  // Pick a saved client, or type a name (which is copied onto the contract).
+  clientId: z.number().int().positive().nullish(),
+  clientName: z.string().trim().min(1, 'Client name is required').optional(),
   title: z.string().trim().min(1, 'Title is required'),
   description: z.string().trim().nullish(),
   startDate: dateSchema,
@@ -41,25 +44,11 @@ const contractSchema = z.object({
   assigneeIds: z.array(z.number().int().positive()).optional(),
 });
 
-// True when the given worker is assigned this contract, either directly
-// (contract-level assignment) or through one of its tasks.
-async function workerHasContract(userId, contractId) {
-  const { rows } = await query(
-    `SELECT 1 FROM contract_assignments WHERE user_id = $1 AND contract_id = $2
-     UNION
-     SELECT 1 FROM task_assignments a
-       JOIN tasks t ON t.id = a.task_id
-      WHERE a.user_id = $1 AND t.contract_id = $2
-     LIMIT 1`,
-    [userId, contractId]
-  );
-  return rows.length > 0;
-}
-
 // Replaces a contract's worker list with `userIds` and returns the ids that
 // were newly added (so only they get a "you have been assigned" message).
 // `scheduledDate`: undefined leaves existing dates alone, null clears them.
 async function setContractAssignees(contractId, userIds, scheduledDate) {
+  await assertActiveWorkers(userIds);
   const { rows: existing } = await query(
     'SELECT user_id FROM contract_assignments WHERE contract_id = $1',
     [contractId]
@@ -131,14 +120,14 @@ async function notifyAssignedWorkers(contract, userIds, scheduledDate) {
 
 // Everyone who works on a contract: workers assigned to the contract itself
 // plus workers assigned to any of its tasks.
-async function notifyContractWorkers(contractId, contract, template, extra = {}) {
+async function notifyContractWorkers(contractId, contract, template, extra = {}, inApp = null) {
   const { rows } = await query(
     `SELECT DISTINCT user_id FROM (
        SELECT user_id FROM contract_assignments WHERE contract_id = $1
        UNION
        SELECT a.user_id FROM task_assignments a
          JOIN tasks t ON t.id = a.task_id
-        WHERE t.contract_id = $1
+        WHERE t.contract_id = $1 AND t.deleted_at IS NULL
      ) people`,
     [contractId]
   );
@@ -154,6 +143,20 @@ async function notifyContractWorkers(contractId, contract, template, extra = {})
         ...extra,
       },
     });
+
+    // WhatsApp is off by default, so the same news also goes to the in-app
+    // bell. Without this a changed or closed job reaches nobody.
+    if (inApp) {
+      notifyUserLater({
+        userId,
+        kind: inApp.kind || 'contract_updated',
+        title: inApp.title,
+        body: inApp.body,
+        link: `/my-work/${contractId}`,
+        relatedType: 'contract',
+        relatedId: contractId,
+      });
+    }
   }
 }
 
@@ -166,9 +169,11 @@ async function assertPlannedWorkFits(contractId, startDate, dueDate) {
   const { rows } = await query(
     `SELECT
        (SELECT COUNT(*) FROM tasks
-         WHERE contract_id = $1 AND $3::date IS NOT NULL AND due_date > $3::date)::int AS tasks_after,
+         WHERE contract_id = $1 AND deleted_at IS NULL
+           AND $3::date IS NOT NULL AND due_date > $3::date)::int AS tasks_after,
        (SELECT COUNT(*) FROM tasks
-         WHERE contract_id = $1 AND $2::date IS NOT NULL AND due_date < $2::date)::int AS tasks_before,
+         WHERE contract_id = $1 AND deleted_at IS NULL
+           AND $2::date IS NOT NULL AND due_date < $2::date)::int AS tasks_before,
        (SELECT COUNT(*) FROM contract_assignments
          WHERE contract_id = $1 AND $3::date IS NOT NULL AND scheduled_date > $3::date)::int AS days_after,
        (SELECT COUNT(*) FROM contract_assignments
@@ -207,15 +212,19 @@ async function assertPlannedWorkFits(contractId, startDate, dueDate) {
 async function loadContractDetail(contractId) {
   const { rows: cRows } = await query(
     `SELECT c.*, u.name AS created_by_name,
-        COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id), 0)::int AS task_count,
-        COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id AND t.status = 'completed'), 0)::int AS completed_task_count,
+        cl.name AS client_record_name, cl.phone AS client_phone,
+        cl.email AS client_email, cl.address AS client_address,
+        COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id AND t.deleted_at IS NULL), 0)::int AS task_count,
+        COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id AND t.deleted_at IS NULL AND t.status = 'completed'), 0)::int AS completed_task_count,
         COALESCE((SELECT COUNT(*) FROM contract_assignments ca WHERE ca.contract_id = c.id), 0)::int AS assignee_count,
         COALESCE((SELECT COUNT(*) FROM contract_assignments ca WHERE ca.contract_id = c.id AND ca.accepted_at IS NOT NULL), 0)::int AS accepted_count,
         COALESCE((SELECT array_agg(ca.user_id) FROM contract_assignments ca WHERE ca.contract_id = c.id), '{}') AS assignee_ids,
+        (SELECT ca.scheduled_date FROM contract_assignments ca WHERE ca.contract_id = c.id ORDER BY ca.user_id LIMIT 1) AS scheduled_date,
         ${CONTRACT_STATUS_SQL('c')} AS effective_status
        FROM contracts c
        LEFT JOIN users u ON u.id = c.created_by
-      WHERE c.id = $1`,
+       LEFT JOIN clients cl ON cl.id = c.client_id
+      WHERE c.id = $1 AND c.deleted_at IS NULL`,
     [contractId]
   );
   const contract = cRows[0];
@@ -238,14 +247,15 @@ async function loadContractDetail(contractId) {
        FROM tasks t
        LEFT JOIN task_assignments a ON a.task_id = t.id
        LEFT JOIN users u ON u.id = a.user_id
-      WHERE t.contract_id = $1
+      WHERE t.contract_id = $1 AND t.deleted_at IS NULL
       GROUP BY t.id
       ORDER BY t.sort_order, t.id`,
     [contractId]
   );
 
   const { rows: feedbackRows } = await query(
-    `SELECT f.id, f.task_id, f.message, f.created_at, u.id AS user_id, u.name AS author_name
+    `SELECT f.id, f.task_id, f.message, f.visibility, f.created_at,
+            u.id AS user_id, u.name AS author_name, u.role AS author_role
        FROM task_feedback f
        JOIN users u ON u.id = f.user_id
       WHERE f.contract_id = $1
@@ -264,6 +274,13 @@ async function loadContractDetail(contractId) {
 
   return {
     contract: serializeContract(contract),
+    // The site details the crew needs on the day.
+    client: {
+      name: contract.client_record_name || contract.client_name,
+      phone: contract.client_phone || null,
+      email: contract.client_email || null,
+      address: contract.client_address || null,
+    },
     tasks: taskRows.map(serializeTask),
     assignees: assigneeRows.map((a) => ({
       userId: a.user_id,
@@ -276,8 +293,10 @@ async function loadContractDetail(contractId) {
       id: f.id,
       taskId: f.task_id,
       message: f.message,
+      visibility: f.visibility,
       authorId: f.user_id,
       authorName: f.author_name,
+      authorRole: f.author_role,
       createdAt: f.created_at,
     })),
   };
@@ -292,24 +311,28 @@ contractsRouter.get(
   asyncHandler(async (req, res) => {
     const isAdmin = req.user.role === 'admin';
     const params = [];
-    let where = '';
+    // `deleted_at IS NULL` is the difference between the live list and the
+    // undo bin: a deleted contract keeps its rows.
+    const clauses = ['c.deleted_at IS NULL'];
     if (!isAdmin) {
       params.push(req.user.id);
-      where = `WHERE c.id IN (
+      clauses.push(`c.id IN (
         SELECT contract_id FROM contract_assignments WHERE user_id = $1
         UNION
         SELECT t.contract_id FROM tasks t
         JOIN task_assignments a ON a.task_id = t.id
-        WHERE a.user_id = $1)`;
+        WHERE a.user_id = $1 AND t.deleted_at IS NULL)`);
     }
+    const where = `WHERE ${clauses.join(' AND ')}`;
 
     const { rows } = await query(
       `SELECT c.*, u.name AS created_by_name,
-          COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id), 0)::int AS task_count,
-          COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id AND t.status = 'completed'), 0)::int AS completed_task_count,
+          COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id AND t.deleted_at IS NULL), 0)::int AS task_count,
+          COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id AND t.deleted_at IS NULL AND t.status = 'completed'), 0)::int AS completed_task_count,
           COALESCE((SELECT COUNT(*) FROM contract_assignments ca WHERE ca.contract_id = c.id), 0)::int AS assignee_count,
           COALESCE((SELECT COUNT(*) FROM contract_assignments ca WHERE ca.contract_id = c.id AND ca.accepted_at IS NOT NULL), 0)::int AS accepted_count,
           COALESCE((SELECT array_agg(ca.user_id) FROM contract_assignments ca WHERE ca.contract_id = c.id), '{}') AS assignee_ids,
+          (SELECT ca.scheduled_date FROM contract_assignments ca WHERE ca.contract_id = c.id ORDER BY ca.user_id LIMIT 1) AS scheduled_date,
           ${CONTRACT_STATUS_SQL('c')} AS effective_status
          FROM contracts c
          LEFT JOIN users u ON u.id = c.created_by
@@ -334,12 +357,24 @@ contractsRouter.post(
     if (body.scheduledDate !== undefined && body.scheduledDate !== null) {
       checkInsideContract(body.scheduledDate, body.startDate, body.dueDate);
     }
+
+    // A saved client supplies the name; a typed name is copied as it is.
+    let clientId = body.clientId || null;
+    let clientName = body.clientName;
+    if (clientId) {
+      const { rows: cRows } = await query('SELECT name FROM clients WHERE id = $1', [clientId]);
+      if (!cRows[0]) throw new ApiError(404, 'Client not found');
+      clientName = cRows[0].name;
+    }
+    if (!clientName) throw new ApiError(400, 'Client name is required');
+
     const { rows } = await query(
-      `INSERT INTO contracts (client_name, title, description, start_date, due_date, status, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO contracts (client_id, client_name, title, description, start_date, due_date, status, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING *`,
       [
-        body.clientName,
+        clientId,
+        clientName,
         body.title,
         body.description || null,
         body.startDate || null,
@@ -372,15 +407,44 @@ contractsRouter.post(
 );
 
 // ------------------------------------------------------------------
-// Contract detail (admin: any; worker: only if assigned)
+// The undo bin: contracts deleted in the last while, newest first. Kept
+// separate so `/:id` never mistakes "deleted" for an id.
+// ------------------------------------------------------------------
+contractsRouter.get(
+  '/deleted',
+  requireRole('admin'),
+  asyncHandler(async (_req, res) => {
+    const { rows } = await query(
+      `SELECT c.id, c.client_name, c.title, c.due_date, c.deleted_at,
+              COALESCE((SELECT COUNT(*) FROM tasks t
+                         WHERE t.contract_id = c.id AND t.deleted_at IS NULL), 0)::int AS task_count
+         FROM contracts c
+        WHERE c.deleted_at IS NOT NULL
+        ORDER BY c.deleted_at DESC
+        LIMIT 50`
+    );
+    res.json({
+      contracts: rows.map((r) => ({
+        id: r.id,
+        clientName: r.client_name,
+        title: r.title,
+        dueDate: r.due_date,
+        deletedAt: r.deleted_at,
+        taskCount: r.task_count,
+      })),
+    });
+  })
+);
+
+// ------------------------------------------------------------------
+// Contract detail. Admins only: this payload carries every worker's name,
+// every task and every note, so a worker must use /api/me/work/:id instead.
 // ------------------------------------------------------------------
 contractsRouter.get(
   '/:id',
+  requireRole('admin'),
   asyncHandler(async (req, res) => {
     const id = parseId(req.params.id, 'Contract');
-    if (req.user.role !== 'admin' && !(await workerHasContract(req.user.id, id))) {
-      throw new ApiError(403, 'This contract is not assigned to you');
-    }
     res.json(await loadContractDetail(id));
   })
 );
@@ -396,12 +460,32 @@ contractsRouter.patch(
     const body = contractSchema.partial().parse(req.body);
     const id = parseId(req.params.id, 'Contract');
 
-    const { rows: existingRows } = await query('SELECT * FROM contracts WHERE id = $1', [id]);
+    const { rows: existingRows } = await query(
+      'SELECT * FROM contracts WHERE id = $1 AND deleted_at IS NULL',
+      [id]
+    );
     const existing = existingRows[0];
     if (!existing) throw new ApiError(404, 'Contract not found');
 
+    // Moving a contract to a saved client takes that client's name; typing a
+    // new name unlinks the old client, so the two never disagree.
+    let nextClientId = existing.client_id ?? null;
+    let nextClientName = body.clientName ?? existing.client_name;
+    if (body.clientId) {
+      const { rows: cRows } = await query('SELECT name FROM clients WHERE id = $1', [
+        body.clientId,
+      ]);
+      if (!cRows[0]) throw new ApiError(404, 'Client not found');
+      nextClientId = body.clientId;
+      nextClientName = cRows[0].name;
+    } else if (body.clientId === null) {
+      nextClientId = null;
+    } else if (body.clientName !== undefined && body.clientName !== existing.client_name) {
+      nextClientId = null;
+    }
+
     const next = {
-      clientName: body.clientName ?? existing.client_name,
+      clientName: nextClientName,
       title: body.title ?? existing.title,
       description: body.description === undefined ? existing.description : body.description || null,
       startDate: body.startDate === undefined ? existing.start_date : body.startDate || null,
@@ -428,14 +512,15 @@ contractsRouter.patch(
 
     await query(
       `UPDATE contracts
-          SET client_name = $2,
-              title = $3,
-              description = $4,
-              start_date = $5,
-              due_date = $6,
+          SET client_id = $2,
+              client_name = $3,
+              title = $4,
+              description = $5,
+              start_date = $6,
+              due_date = $7,
               updated_at = now()
         WHERE id = $1`,
-      [id, next.clientName, next.title, next.description, next.startDate, next.dueDate]
+      [id, nextClientId, next.clientName, next.title, next.description, next.startDate, next.dueDate]
     );
     // Status is derived from the tasks and dates (or kept as closed by the boss).
     await refreshContractStatus(id, req.user.id);
@@ -471,9 +556,19 @@ contractsRouter.patch(
       // Only mention a due date when one actually changed, otherwise the
       // message would claim a new date for a title/description edit.
       const dueDateChanged = toDateOnly(next.dueDate) !== toDateOnly(existing.due_date);
-      notifyContractWorkers(id, detail.contract, 'contract_updated', {
-        dueDate: dueDateChanged ? isoDate(detail.contract.dueDate) : null,
-      });
+      notifyContractWorkers(
+        id,
+        detail.contract,
+        'contract_updated',
+        { dueDate: dueDateChanged ? isoDate(detail.contract.dueDate) : null },
+        {
+          kind: 'contract_updated',
+          title: 'Work details changed',
+          body: `${detail.contract.clientName} — ${detail.contract.title}${
+            dueDateChanged ? ` · due ${isoDate(detail.contract.dueDate)}` : ''
+          }`,
+        }
+      );
     }
     res.json(detail);
   })
@@ -491,7 +586,10 @@ contractsRouter.post(
   csrfProtect,
   asyncHandler(async (req, res) => {
     const id = parseId(req.params.id, 'Contract');
-    const { rows } = await query('SELECT id FROM contracts WHERE id = $1', [id]);
+    const { rows } = await query(
+      'SELECT id FROM contracts WHERE id = $1 AND deleted_at IS NULL',
+      [id]
+    );
     if (!rows[0]) throw new ApiError(404, 'Contract not found');
 
     await query(
@@ -503,7 +601,11 @@ contractsRouter.post(
     await refreshContractStatus(id, req.user.id);
 
     const detail = await loadContractDetail(id);
-    notifyContractWorkers(id, detail.contract, 'contract_closed');
+    notifyContractWorkers(id, detail.contract, 'contract_closed', {}, {
+      kind: 'contract_closed',
+      title: 'Contract closed',
+      body: `${detail.contract.clientName} — ${detail.contract.title} was closed by the office.`,
+    });
     await logAudit(req, {
       action: 'contract_closed',
       targetType: 'contract',
@@ -520,7 +622,10 @@ contractsRouter.post(
   csrfProtect,
   asyncHandler(async (req, res) => {
     const id = parseId(req.params.id, 'Contract');
-    const { rows } = await query('SELECT id FROM contracts WHERE id = $1', [id]);
+    const { rows } = await query(
+      'SELECT id FROM contracts WHERE id = $1 AND deleted_at IS NULL',
+      [id]
+    );
     if (!rows[0]) throw new ApiError(404, 'Contract not found');
 
     await query(
@@ -530,9 +635,17 @@ contractsRouter.post(
     await refreshContractStatus(id, req.user.id);
 
     const detail = await loadContractDetail(id);
-    notifyContractWorkers(id, detail.contract, 'contract_reopened', {
-      dueDate: isoDate(detail.contract.dueDate),
-    });
+    notifyContractWorkers(
+      id,
+      detail.contract,
+      'contract_reopened',
+      { dueDate: isoDate(detail.contract.dueDate) },
+      {
+        kind: 'contract_reopened',
+        title: 'Contract reopened',
+        body: `${detail.contract.clientName} — ${detail.contract.title} is open again.`,
+      }
+    );
     await logAudit(req, {
       action: 'contract_reopened',
       targetType: 'contract',
@@ -560,7 +673,10 @@ contractsRouter.put(
     const id = parseId(req.params.id, 'Contract');
     const { userIds, scheduledDate } = assigneesSchema.parse(req.body);
 
-    const { rows } = await query('SELECT id, start_date, due_date FROM contracts WHERE id = $1', [id]);
+    const { rows } = await query(
+      'SELECT id, start_date, due_date FROM contracts WHERE id = $1 AND deleted_at IS NULL',
+      [id]
+    );
     if (!rows[0]) throw new ApiError(404, 'Contract not found');
     if (scheduledDate) {
       checkInsideContract(scheduledDate, rows[0].start_date, rows[0].due_date);
@@ -584,7 +700,8 @@ contractsRouter.put(
 );
 
 // ------------------------------------------------------------------
-// Delete a contract (admin only) - cascades to tasks/assignments/feedback
+// Delete a contract (admin only). This is an undo, not a wipe: the contract,
+// its tasks and its notes stay in the database, hidden from every list.
 // ------------------------------------------------------------------
 contractsRouter.delete(
   '/:id',
@@ -592,15 +709,116 @@ contractsRouter.delete(
   csrfProtect,
   asyncHandler(async (req, res) => {
     const id = parseId(req.params.id, 'Contract');
-    const { rows, rowCount } = await query('DELETE FROM contracts WHERE id = $1 RETURNING title', [id]);
+    const { rows, rowCount } = await query(
+      'UPDATE contracts SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING title',
+      [id]
+    );
     if (!rowCount) throw new ApiError(404, 'Contract not found');
     await logAudit(req, {
       action: 'contract_deleted',
       targetType: 'contract',
       targetId: id,
-      summary: `Deleted contract "${rows[0].title}"`,
+      summary: `Moved contract "${rows[0].title}" to the undo bin`,
     });
-    res.json({ ok: true });
+    res.json({ ok: true, id, title: rows[0].title });
+  })
+);
+
+// Put a deleted contract (with its tasks and notes) back.
+contractsRouter.post(
+  '/:id/restore',
+  requireRole('admin'),
+  csrfProtect,
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, 'Contract');
+    const { rows, rowCount } = await query(
+      'UPDATE contracts SET deleted_at = NULL, updated_at = now() WHERE id = $1 AND deleted_at IS NOT NULL RETURNING title',
+      [id]
+    );
+    if (!rowCount) throw new ApiError(404, 'That contract is not in the undo bin');
+    await refreshContractStatus(id, req.user.id);
+    await logAudit(req, {
+      action: 'contract_restored',
+      targetType: 'contract',
+      targetId: id,
+      summary: `Restored contract "${rows[0].title}"`,
+    });
+    res.json(await loadContractDetail(id));
+  })
+);
+
+// ------------------------------------------------------------------
+// A note from the office. "Visible to the crew" posts it to every worker on
+// the contract; otherwise it stays between the office and the note list.
+// ------------------------------------------------------------------
+const noteSchema = z.object({
+  message: z.string().trim().min(1, 'Write a note first').max(2000, 'Note is too long'),
+  taskId: z.number().int().positive().nullish(),
+  visibleToCrew: z.boolean().optional(),
+});
+
+contractsRouter.post(
+  '/:id/notes',
+  requireRole('admin'),
+  csrfProtect,
+  asyncHandler(async (req, res) => {
+    const id = parseId(req.params.id, 'Contract');
+    const { message, taskId, visibleToCrew } = noteSchema.parse(req.body);
+
+    const { rows } = await query(
+      'SELECT id, title, client_name FROM contracts WHERE id = $1 AND deleted_at IS NULL',
+      [id]
+    );
+    const contract = rows[0];
+    if (!contract) throw new ApiError(404, 'Contract not found');
+
+    if (taskId) {
+      const { rows: tRows } = await query(
+        'SELECT 1 FROM tasks WHERE id = $1 AND contract_id = $2 AND deleted_at IS NULL',
+        [taskId, id]
+      );
+      if (!tRows.length) throw new ApiError(404, 'Task not found on this contract');
+    }
+
+    await query(
+      `INSERT INTO task_feedback (contract_id, task_id, user_id, message, visibility)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [id, taskId || null, req.user.id, message, visibleToCrew ? 'all' : 'office']
+    );
+
+    if (visibleToCrew) {
+      notifyContractWorkers(id, { title: contract.title, clientName: contract.client_name }, 'contract_updated');
+      const { rows: crew } = await query(
+        `SELECT DISTINCT user_id FROM (
+           SELECT user_id FROM contract_assignments WHERE contract_id = $1
+           UNION
+           SELECT a.user_id FROM task_assignments a
+             JOIN tasks t ON t.id = a.task_id
+            WHERE t.contract_id = $1 AND t.deleted_at IS NULL
+         ) people`,
+        [id]
+      );
+      for (const { user_id: userId } of crew) {
+        notifyUserLater({
+          userId,
+          kind: 'office_note',
+          title: 'Note from the office',
+          body: `"${message.slice(0, 120)}" — ${contract.title}`,
+          link: `/my-work/${id}`,
+          relatedType: 'contract',
+          relatedId: id,
+        });
+      }
+    }
+
+    await logAudit(req, {
+      action: 'note_added',
+      targetType: 'contract',
+      targetId: id,
+      summary: `Added a ${visibleToCrew ? 'crew-visible' : 'office'} note on "${contract.title}"`,
+    });
+
+    res.status(201).json(await loadContractDetail(id));
   })
 );
 
@@ -624,10 +842,11 @@ contractsRouter.post(
     const body = taskCreateSchema.parse(req.body);
 
     const { rows: cRows } = await query(
-      'SELECT id, start_date, due_date FROM contracts WHERE id = $1',
+      'SELECT id, start_date, due_date FROM contracts WHERE id = $1 AND deleted_at IS NULL',
       [contractId]
     );
     if (!cRows[0]) throw new ApiError(404, 'Contract not found');
+    await assertActiveWorkers(body.assigneeIds);
     checkInsideContract(
       body.dueDate,
       cRows[0].start_date,

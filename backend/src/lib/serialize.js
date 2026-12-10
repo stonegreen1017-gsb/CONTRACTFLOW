@@ -1,5 +1,6 @@
 // Shapes database rows into clean JSON payloads for the client.
 import { ApiError } from '../middleware/error.js';
+import { config } from '../config.js';
 
 export function publicUser(u) {
   if (!u) return null;
@@ -29,10 +30,23 @@ export function toDateOnly(value) {
   return `${d.getFullYear()}-${month}-${day}`;
 }
 
-// Today's date in the server's local calendar, as 'YYYY-MM-DD'.
+// Today's date on the office calendar, as 'YYYY-MM-DD'. The business timezone
+// is used, so a server running on UTC never thinks it is still yesterday
+// during the first hours of a Dubai morning.
+const dayFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: config.businessTz,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 export function localToday() {
-  return toDateOnly(new Date());
+  return dayFormatter.format(new Date());
 }
+
+// The same day, as a SQL expression. Every date rule uses this instead of
+// CURRENT_DATE, which would follow the database server's own timezone.
+export const TODAY_SQL = `(CURRENT_TIMESTAMP AT TIME ZONE '${config.businessTz}')::date`;
 
 // Date rules. The office picks two dates for a contract: the start date and
 // the date the client wants the work finished. Nothing the office plans may
@@ -64,7 +78,7 @@ export function checkInsideContract(date, startDate, dueDate, label = 'The work 
 
 // A task is overdue when it is unfinished and its due date has passed.
 export const EFFECTIVE_STATUS_SQL = (alias) =>
-  `(CASE WHEN ${alias}.status <> 'completed' AND ${alias}.due_date IS NOT NULL AND ${alias}.due_date < CURRENT_DATE THEN 'overdue' ELSE ${alias}.status END)`;
+  `(CASE WHEN ${alias}.status <> 'completed' AND ${alias}.due_date IS NOT NULL AND ${alias}.due_date < ${TODAY_SQL} THEN 'overdue' ELSE ${alias}.status END)`;
 
 // A contract is overdue when its own due date has passed, or when any of its
 // unfinished tasks is past due. Otherwise the stored status already reflects
@@ -73,13 +87,14 @@ export const CONTRACT_STATUS_SQL = (alias) =>
   `(CASE
       WHEN ${alias}.status_override IS NOT NULL THEN ${alias}.status_override
       WHEN ${alias}.status = 'completed' THEN 'completed'
-      WHEN ${alias}.due_date IS NOT NULL AND ${alias}.due_date < CURRENT_DATE THEN 'overdue'
+      WHEN ${alias}.due_date IS NOT NULL AND ${alias}.due_date < ${TODAY_SQL} THEN 'overdue'
       WHEN EXISTS (
         SELECT 1 FROM tasks st
          WHERE st.contract_id = ${alias}.id
+           AND st.deleted_at IS NULL
            AND st.status <> 'completed'
            AND st.due_date IS NOT NULL
-           AND st.due_date < CURRENT_DATE
+           AND st.due_date < ${TODAY_SQL}
       ) THEN 'overdue'
       ELSE ${alias}.status
     END)`;
@@ -98,6 +113,7 @@ export function serializeContract(row) {
   const acceptedCount = Number(row.accepted_count ?? 0);
   return {
     id: row.id,
+    clientId: row.client_id ?? null,
     clientName: row.client_name,
     title: row.title,
     description: row.description,
@@ -111,6 +127,8 @@ export function serializeContract(row) {
     createdByName: row.created_by_name || null,
     completedAt: row.completed_at,
     createdAt: row.created_at,
+    // The day planned for the crew, so the edit form can show it and clear it.
+    scheduledDate: row.scheduled_date || null,
     assigneeIds: (row.assignee_ids || []).map(Number),
     acceptance: {
       total: assigneeCount,

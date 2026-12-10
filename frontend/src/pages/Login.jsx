@@ -9,7 +9,7 @@ const ROLE_TABS = [
 ];
 
 function homeFor(user) {
-  return user?.role === 'admin' ? '/admin/dashboard' : '/my-work';
+  return user?.role === 'admin' ? '/admin/dashboard' : '/today';
 }
 
 export default function Login() {
@@ -46,7 +46,9 @@ export default function Login() {
     setError('');
     setSubmitting(true);
     try {
-      const signedIn = await login(identifier.trim(), password);
+      // Pass the picked tab as the expected role, so a worker account cannot
+      // open the admin screen by mistake.
+      const signedIn = await login(identifier.trim(), password, role);
       navigate(location.state?.from || homeFor(signedIn), { replace: true });
     } catch (err) {
       setError(err.message || 'Sign in failed');

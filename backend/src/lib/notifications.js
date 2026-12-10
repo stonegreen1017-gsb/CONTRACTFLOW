@@ -10,6 +10,7 @@
 //  - "cloud"  : WhatsApp Business Cloud API (permanent token + phone number id)
 import { query } from '../db/index.js';
 import { config } from '../config.js';
+import { TODAY_SQL } from './serialize.js';
 
 // ------------------------------------------------------------------
 // Pre-approved message wording. Keep these strings stable so they match the
@@ -136,6 +137,14 @@ export async function sendWhatsApp({
   relatedId = null,
   payload = null,
 }) {
+  // Sending is switched off by default (WHATSAPP_ENABLED=false). Nothing is
+  // written to notifications_log while it is off: that table would otherwise
+  // grow every day with rows that will never be sent.
+  if (!config.whatsappEnabled) {
+    console.log(`[notifications] (paused) not sent to ${to}: ${message}`);
+    return { status: 'paused', skipped: true };
+  }
+
   const { rows } = await query(
     `INSERT INTO notifications_log
        (channel, recipient, recipient_user_id, template_name, payload, status, related_type, related_id)
@@ -228,7 +237,7 @@ export async function alreadyNotifiedToday({ template, relatedType, relatedId, u
         AND related_type = $2
         AND related_id = $3
         AND recipient_user_id = $4
-        AND created_at::date = CURRENT_DATE
+        AND created_at::date = ${TODAY_SQL}
       LIMIT 1`,
     [template, relatedType, relatedId, userId]
   );

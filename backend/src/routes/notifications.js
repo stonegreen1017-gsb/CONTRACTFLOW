@@ -30,24 +30,30 @@ notificationsRouter.get(
   '/',
   asyncHandler(async (req, res) => {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
+    const offset = Math.min(Math.max(parseInt(req.query.offset, 10) || 0, 0), 100000);
 
     const { rows } = await query(
       `SELECT * FROM app_notifications
         WHERE user_id = $1
         ORDER BY created_at DESC, id DESC
-        LIMIT $2`,
-      [req.user.id, limit]
+        LIMIT $2 OFFSET $3`,
+      [req.user.id, limit, offset]
     );
 
     const { rows: countRows } = await query(
-      `SELECT COUNT(*)::int AS unread FROM app_notifications
-        WHERE user_id = $1 AND read_at IS NULL`,
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE read_at IS NULL)::int AS unread
+         FROM app_notifications
+        WHERE user_id = $1`,
       [req.user.id]
     );
+    const total = countRows[0]?.total ?? 0;
 
     res.json({
       notifications: rows.map(serialize),
       unreadCount: countRows[0]?.unread ?? 0,
+      total,
+      hasMore: offset + rows.length < total,
     });
   })
 );

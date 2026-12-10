@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="ContractFlow">
+  <rect width="512" height="512" rx="96" fill="#0f172a" />
+  <path d="M150 150h150a40 40 0 0 1 40 40v172a40 40 0 0 1-40 40H190a40 40 0 0 1-40-40z" fill="#1e293b" stroke="#e2e8f0" stroke-width="14" />
+  <path d="M196 210h118M196 258h118M196 306h74" stroke="#e2e8f0" stroke-width="18" stroke-linecap="round" />
+  <path d="M300 330l30 30 56-64" stroke="#34d399" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+</svg>

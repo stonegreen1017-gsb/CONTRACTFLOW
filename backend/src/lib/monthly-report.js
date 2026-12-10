@@ -1,7 +1,7 @@
 // Builds the data behind the admin "Monthly report" tab and its exports.
 // Everything is derived from the existing tables: no extra columns needed.
 import { query } from '../db/index.js';
-import { CONTRACT_STATUS_SQL } from './serialize.js';
+import { CONTRACT_STATUS_SQL, localToday } from './serialize.js';
 
 // 'YYYY-MM' -> first and last calendar day of that month.
 export function monthRange(month) {
@@ -24,8 +24,8 @@ export function monthLabel(month) {
 }
 
 export function currentMonthValue() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  // The office calendar decides which month it is, not the server clock.
+  return localToday().slice(0, 7);
 }
 
 const day = (value) => (value ? String(value).slice(0, 10) : null);
@@ -42,11 +42,13 @@ export async function buildMonthlyReport(month) {
               c.created_at::date AS created_date,
               c.completed_at::date AS completed_date,
               ${CONTRACT_STATUS_SQL('c')} AS status,
-              COALESCE((SELECT COUNT(*) FROM tasks t WHERE t.contract_id = c.id), 0)::int AS task_total,
               COALESCE((SELECT COUNT(*) FROM tasks t
-                         WHERE t.contract_id = c.id AND t.status = 'completed'), 0)::int AS task_done,
+                         WHERE t.contract_id = c.id AND t.deleted_at IS NULL), 0)::int AS task_total,
               COALESCE((SELECT COUNT(*) FROM tasks t
-                         WHERE t.contract_id = c.id
+                         WHERE t.contract_id = c.id AND t.deleted_at IS NULL
+                           AND t.status = 'completed'), 0)::int AS task_done,
+              COALESCE((SELECT COUNT(*) FROM tasks t
+                         WHERE t.contract_id = c.id AND t.deleted_at IS NULL
                            AND t.completed_at IS NOT NULL
                            AND t.completed_at::date BETWEEN $1::date AND $2::date), 0)::int AS task_done_month,
               COALESCE((SELECT string_agg(u.name, ', ' ORDER BY u.name)
@@ -55,11 +57,12 @@ export async function buildMonthlyReport(month) {
                             UNION
                             SELECT a.user_id FROM task_assignments a
                               JOIN tasks t ON t.id = a.task_id
-                             WHERE t.contract_id = c.id
+                             WHERE t.contract_id = c.id AND t.deleted_at IS NULL
                           ) p
                           JOIN users u ON u.id = p.user_id), '') AS worker_names
          FROM contracts c
-        WHERE c.created_at::date BETWEEN $1::date AND $2::date
+        WHERE c.deleted_at IS NULL
+          AND (c.created_at::date BETWEEN $1::date AND $2::date
            OR (c.completed_at IS NOT NULL AND c.completed_at::date BETWEEN $1::date AND $2::date)
            OR EXISTS (
                 SELECT 1 FROM tasks t
@@ -72,7 +75,7 @@ export async function buildMonthlyReport(month) {
                  WHERE ca.contract_id = c.id
                    AND ca.scheduled_date BETWEEN $1::date AND $2::date
               )
-           OR (${CONTRACT_STATUS_SQL('c')} <> 'completed' AND c.created_at::date <= $2::date)
+           OR (${CONTRACT_STATUS_SQL('c')} <> 'completed' AND c.created_at::date <= $2::date))
         ORDER BY CASE ${CONTRACT_STATUS_SQL('c')}
                    WHEN 'overdue' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'pending' THEN 2 ELSE 3 END,
                  c.due_date NULLS LAST, c.title`,
@@ -90,6 +93,7 @@ export async function buildMonthlyReport(month) {
          FROM tasks t
          JOIN contracts c ON c.id = t.contract_id
         WHERE t.completed_at IS NOT NULL
+          AND t.deleted_at IS NULL AND c.deleted_at IS NULL
           AND t.completed_at::date BETWEEN $1::date AND $2::date
         ORDER BY t.completed_at::date, c.title, t.title`,
       [from, to]
@@ -103,8 +107,9 @@ export async function buildMonthlyReport(month) {
          UNION
          SELECT ta.user_id FROM task_assignments ta
            JOIN tasks t ON t.id = ta.task_id
-          WHERE (t.due_date BETWEEN $1::date AND $2::date)
-             OR (t.completed_at IS NOT NULL AND t.completed_at::date BETWEEN $1::date AND $2::date)
+          WHERE t.deleted_at IS NULL
+            AND ((t.due_date BETWEEN $1::date AND $2::date)
+             OR (t.completed_at IS NOT NULL AND t.completed_at::date BETWEEN $1::date AND $2::date))
        )
        SELECT u.id, u.name,
               (SELECT COUNT(*) FROM contract_assignments ca
@@ -113,11 +118,13 @@ export async function buildMonthlyReport(month) {
                 WHERE ca.user_id = u.id AND ca.scheduled_date BETWEEN $1::date AND $2::date)::int AS planned_contracts,
               (SELECT COUNT(*) FROM task_assignments ta
                  JOIN tasks t ON t.id = ta.task_id
-                WHERE ta.user_id = u.id AND t.completed_at IS NOT NULL
+                WHERE ta.user_id = u.id AND t.deleted_at IS NULL
+                  AND t.completed_at IS NOT NULL
                   AND t.completed_at::date BETWEEN $1::date AND $2::date)::int AS tasks_completed,
               (SELECT COUNT(*) FROM task_assignments ta
                  JOIN tasks t ON t.id = ta.task_id
-                WHERE ta.user_id = u.id AND t.due_date <= $2::date
+                WHERE ta.user_id = u.id AND t.deleted_at IS NULL
+                  AND t.due_date <= $2::date
                   AND (t.completed_at IS NULL OR t.completed_at::date > $2::date))::int AS tasks_pending
          FROM touched x
          JOIN users u ON u.id = x.user_id
@@ -130,7 +137,7 @@ export async function buildMonthlyReport(month) {
       `SELECT COUNT(*) FILTER (WHERE due_date BETWEEN $1::date AND $2::date)::int AS due,
               COUNT(*) FILTER (WHERE due_date BETWEEN $1::date AND $2::date
                                  AND status = 'completed')::int AS due_done
-         FROM tasks`,
+         FROM tasks WHERE deleted_at IS NULL`,
       [from, to]
     ),
 
@@ -139,7 +146,7 @@ export async function buildMonthlyReport(month) {
       `SELECT f.message, f.created_at, u.name AS author_name, c.title AS contract_title
          FROM task_feedback f
          JOIN users u ON u.id = f.user_id
-         JOIN contracts c ON c.id = f.contract_id
+         JOIN contracts c ON c.id = f.contract_id AND c.deleted_at IS NULL
         WHERE f.created_at::date BETWEEN $1::date AND $2::date
         ORDER BY f.created_at DESC
         LIMIT 25`,

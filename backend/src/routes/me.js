@@ -9,6 +9,8 @@ import {
   publicUser,
   EFFECTIVE_STATUS_SQL,
   CONTRACT_STATUS_SQL,
+  TODAY_SQL,
+  localToday,
 } from '../lib/serialize.js';
 import { refreshTaskStatus, refreshContractStatus } from '../lib/progress.js';
 import { notifyAdminsLater } from '../lib/notifications.js';
@@ -21,9 +23,10 @@ export const meRouter = Router();
 
 meRouter.use(requireAuth);
 
-// Current signed-in user.
+// Current signed-in user. The timezone comes along so the phone can mark work
+// overdue on the office clock, not on the phone's own clock.
 meRouter.get('/', (req, res) => {
-  res.json({ user: publicUser(req.user) });
+  res.json({ user: publicUser(req.user), tz: config.businessTz });
 });
 
 // Change your own password. The current one is required, and every older
@@ -79,6 +82,11 @@ meRouter.get(
   '/work',
   asyncHandler(async (req, res) => {
     const userId = req.user.id;
+    // Open work is the default. "Done" is the archive, so a worker does not
+    // scroll past months of finished jobs to find today's.
+    const wanted = ['open', 'done', 'all'].includes(String(req.query.status))
+      ? String(req.query.status)
+      : 'open';
 
     const { rows } = await query(
       `SELECT
@@ -87,27 +95,30 @@ meRouter.get(
           ca.accepted_at,
           ca.scheduled_date,
           (ca.id IS NOT NULL) AS is_contract_assigned,
+          (c.status_override IS NOT NULL) AS manually_closed,
           (SELECT COUNT(*) FROM tasks t
              JOIN task_assignments a ON a.task_id = t.id
-            WHERE t.contract_id = c.id AND a.user_id = $1)::int AS my_task_count,
+            WHERE t.contract_id = c.id AND a.user_id = $1 AND t.deleted_at IS NULL)::int AS my_task_count,
           (SELECT COUNT(*) FROM tasks t
              JOIN task_assignments a ON a.task_id = t.id
-            WHERE t.contract_id = c.id AND a.user_id = $1 AND a.is_completed)::int AS my_done_count,
+            WHERE t.contract_id = c.id AND a.user_id = $1 AND t.deleted_at IS NULL AND a.is_completed)::int AS my_done_count,
           (SELECT COUNT(*) FROM tasks t
              JOIN task_assignments a ON a.task_id = t.id
-            WHERE t.contract_id = c.id AND a.user_id = $1
-              AND t.due_date < CURRENT_DATE AND NOT a.is_completed)::int AS my_overdue_count,
+            WHERE t.contract_id = c.id AND a.user_id = $1 AND t.deleted_at IS NULL
+              AND t.due_date < ${TODAY_SQL} AND NOT a.is_completed)::int AS my_overdue_count,
           (SELECT MIN(t.due_date) FROM tasks t
              JOIN task_assignments a ON a.task_id = t.id
-            WHERE t.contract_id = c.id AND a.user_id = $1 AND NOT a.is_completed) AS next_due
+            WHERE t.contract_id = c.id AND a.user_id = $1
+              AND t.deleted_at IS NULL AND NOT a.is_completed) AS next_due
         FROM contracts c
         LEFT JOIN contract_assignments ca ON ca.contract_id = c.id AND ca.user_id = $1
-       WHERE c.id IN (
+       WHERE c.deleted_at IS NULL
+         AND c.id IN (
          SELECT contract_id FROM contract_assignments WHERE user_id = $1
          UNION
          SELECT t.contract_id FROM tasks t
            JOIN task_assignments a ON a.task_id = t.id
-          WHERE a.user_id = $1)
+          WHERE a.user_id = $1 AND t.deleted_at IS NULL)
        ORDER BY c.due_date NULLS LAST, c.created_at DESC`,
       [userId]
     );
@@ -125,6 +136,7 @@ meRouter.get(
       accepted: !!r.accepted_at,
       acceptedAt: r.accepted_at,
       scheduledDate: r.scheduled_date || null,
+      manuallyClosed: !!r.manually_closed,
       myTasks: r.my_task_count,
       myDone: r.my_done_count,
       myOverdue: r.my_overdue_count,
@@ -135,7 +147,105 @@ meRouter.get(
       },
     }));
 
-    res.json({ contracts });
+    const done = contracts.filter((c) => c.status === 'completed').length;
+    const open = contracts.length - done;
+    const visible = wanted === 'all' ? contracts : contracts.filter((c) => (wanted === 'done' ? c.status === 'completed' : c.status !== 'completed'));
+
+    res.json({ contracts: visible, counts: { open, done, all: contracts.length } });
+  })
+);
+
+// ------------------------------------------------------------------
+// "Today": the one screen a worker opens in the morning. It needs no message
+// and no notification: today's planned jobs, what is late, and what is next.
+// ------------------------------------------------------------------
+function addDays(iso, days) {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+meRouter.get(
+  '/today',
+  asyncHandler(async (req, res) => {
+    const userId = req.user.id;
+    const today = localToday();
+    const tomorrow = addDays(today, 1);
+
+    const [plannedRows, taskRows] = await Promise.all([
+      query(
+        `SELECT c.id, c.title, c.client_name, c.due_date, ca.accepted_at, ca.scheduled_date,
+                ${CONTRACT_STATUS_SQL('c')} AS status,
+                (SELECT COUNT(*) FROM tasks t
+                   JOIN task_assignments a ON a.task_id = t.id
+                  WHERE t.contract_id = c.id AND a.user_id = $1 AND t.deleted_at IS NULL)::int AS my_tasks,
+                (SELECT COUNT(*) FROM tasks t
+                   JOIN task_assignments a ON a.task_id = t.id
+                  WHERE t.contract_id = c.id AND a.user_id = $1 AND t.deleted_at IS NULL
+                    AND a.is_completed)::int AS my_done
+           FROM contract_assignments ca
+           JOIN contracts c ON c.id = ca.contract_id
+          WHERE ca.user_id = $1
+            AND ca.scheduled_date = $2
+            AND c.deleted_at IS NULL
+            AND c.status_override IS NULL
+          ORDER BY c.title`,
+        [userId, today]
+      ),
+      query(
+        `SELECT t.id, t.title, t.due_date, t.contract_id,
+                c.title AS contract_title, c.client_name
+           FROM tasks t
+           JOIN contracts c ON c.id = t.contract_id
+           JOIN task_assignments a ON a.task_id = t.id AND a.user_id = $1
+          WHERE a.is_completed = FALSE
+            AND t.deleted_at IS NULL
+            AND c.deleted_at IS NULL
+            AND c.status_override IS NULL
+            AND t.due_date IS NOT NULL
+            AND t.due_date <= $2
+          ORDER BY t.due_date, t.title`,
+        [userId, tomorrow]
+      ),
+    ]);
+
+    const toItem = (t) => ({
+      taskId: t.id,
+      title: t.title,
+      dueDate: t.due_date,
+      contractId: t.contract_id,
+      contractTitle: t.contract_title,
+      clientName: t.client_name,
+    });
+
+    const late = [];
+    const dueToday = [];
+    const dueTomorrow = [];
+    for (const t of taskRows.rows) {
+      const day = String(t.due_date).slice(0, 10);
+      if (day < today) late.push(toItem(t));
+      else if (day === today) dueToday.push(toItem(t));
+      else if (day === tomorrow) dueTomorrow.push(toItem(t));
+    }
+
+    res.json({
+      date: today,
+      tomorrow,
+      planned: plannedRows.rows.map((r) => ({
+        contractId: r.id,
+        title: r.title,
+        clientName: r.client_name,
+        dueDate: r.due_date,
+        status: r.status,
+        scheduledDate: r.scheduled_date,
+        accepted: !!r.accepted_at,
+        myTasks: r.my_tasks,
+        myDone: r.my_done,
+      })),
+      late,
+      dueToday,
+      dueTomorrow,
+    });
   })
 );
 
@@ -147,8 +257,11 @@ meRouter.get(
 // (contract-level assignment) or through one of their tasks.
 async function assertAssigned(userId, contractId) {
   const { rows: cRows } = await query(
-    `SELECT c.*, ${CONTRACT_STATUS_SQL('c')} AS effective_status
-       FROM contracts c WHERE c.id = $1`,
+    `SELECT c.*, ${CONTRACT_STATUS_SQL('c')} AS effective_status,
+            cl.phone AS client_phone, cl.email AS client_email, cl.address AS client_address
+       FROM contracts c
+       LEFT JOIN clients cl ON cl.id = c.client_id
+      WHERE c.id = $1 AND c.deleted_at IS NULL`,
     [contractId]
   );
   const contract = cRows[0];
@@ -157,7 +270,7 @@ async function assertAssigned(userId, contractId) {
   const { rows: aRows } = await query(
     `SELECT 1 FROM tasks t
        JOIN task_assignments a ON a.task_id = t.id
-      WHERE t.contract_id = $1 AND a.user_id = $2
+      WHERE t.contract_id = $1 AND a.user_id = $2 AND t.deleted_at IS NULL
       LIMIT 1`,
     [contractId, userId]
   );
@@ -178,6 +291,15 @@ async function assertAssigned(userId, contractId) {
   return contract;
 }
 
+// A contract the office closed by hand takes no more work from the crew: the
+// worker page says so, and the API must agree. Notes stay open, because a note
+// is a message, not work.
+function assertNotClosed(contract) {
+  if (contract && contract.status_override) {
+    throw new ApiError(400, 'This contract was closed by the office.');
+  }
+}
+
 // Builds the worker-facing view of one contract: only their own tasks
 // (with their own tick state) plus every note left on the contract.
 async function loadWorkerDetail(userId, contractId) {
@@ -189,18 +311,22 @@ async function loadWorkerDetail(userId, contractId) {
             a.is_completed AS my_completed, a.completed_at AS my_completed_at
        FROM tasks t
        JOIN task_assignments a ON a.task_id = t.id AND a.user_id = $2
-      WHERE t.contract_id = $1
+      WHERE t.contract_id = $1 AND t.deleted_at IS NULL
       ORDER BY t.sort_order, t.id`,
     [contractId, userId]
   );
 
+  // A worker reads crew notes and their own notes. Another worker's private
+  // note stays between that worker and the office.
   const { rows: feedbackRows } = await query(
-    `SELECT f.id, f.task_id, f.message, f.created_at, u.id AS user_id, u.name AS author_name
+    `SELECT f.id, f.task_id, f.message, f.visibility, f.created_at,
+            u.id AS user_id, u.name AS author_name, u.role AS author_role
        FROM task_feedback f
        JOIN users u ON u.id = f.user_id
       WHERE f.contract_id = $1
+        AND (f.visibility = 'all' OR f.user_id = $2)
       ORDER BY f.created_at DESC`,
-    [contractId]
+    [contractId, userId]
   );
 
   const total = taskRows.length;
@@ -220,6 +346,13 @@ async function loadWorkerDetail(userId, contractId) {
       manuallyClosed: !!contract.status_override,
       accepted: !!contract.accepted_at,
       acceptedAt: contract.accepted_at,
+      // Site details, so the crew can find the place and call the client.
+      client: {
+        name: contract.client_name,
+        phone: contract.client_phone || null,
+        email: contract.client_email || null,
+        address: contract.client_address || null,
+      },
     },
     tasks: taskRows.map((t) => ({
       id: t.id,
@@ -234,8 +367,11 @@ async function loadWorkerDetail(userId, contractId) {
       id: f.id,
       taskId: f.task_id,
       message: f.message,
+      visibility: f.visibility,
       authorId: f.user_id,
       authorName: f.author_name,
+      authorRole: f.author_role,
+      isOwn: f.user_id === userId,
       createdAt: f.created_at,
     })),
     progress: {
@@ -268,6 +404,7 @@ meRouter.post(
     if (!contract.is_contract_assigned) {
       throw new ApiError(400, 'You are not assigned to this contract');
     }
+    assertNotClosed(contract);
 
     await query(
       `UPDATE contract_assignments
@@ -275,6 +412,13 @@ meRouter.post(
         WHERE contract_id = $1 AND user_id = $2`,
       [contractId, userId]
     );
+
+    await logAudit(req, {
+      action: 'contract_accepted',
+      targetType: 'contract',
+      targetId: contractId,
+      summary: `Accepted contract "${contract.title}" (${contract.client_name})`,
+    });
 
     // Tell the boss the worker accepted the work.
     notifyAdminsLater({
@@ -312,16 +456,17 @@ meRouter.patch(
     const taskId = parseId(req.params.taskId, 'Task');
 
     const { rows } = await query(
-      `SELECT t.id, t.contract_id, t.title,
+      `SELECT t.id, t.contract_id, t.title, c.status_override,
               c.title AS contract_title, c.client_name
          FROM tasks t
          JOIN contracts c ON c.id = t.contract_id
          JOIN task_assignments a ON a.task_id = t.id AND a.user_id = $2
-        WHERE t.id = $1`,
+        WHERE t.id = $1 AND t.deleted_at IS NULL AND c.deleted_at IS NULL`,
       [taskId, userId]
     );
     const row = rows[0];
     if (!row) throw new ApiError(404, 'Task not found in your checklist');
+    assertNotClosed(row);
 
     await query(
       `UPDATE task_assignments
@@ -333,6 +478,15 @@ meRouter.patch(
 
     await refreshTaskStatus(row.id);
     await refreshContractStatus(row.contract_id, userId);
+
+    // The change log keeps the crew's actions too, so a client dispute can be
+    // answered with "who ticked what, and when".
+    await logAudit(req, {
+      action: completed ? 'task_completed' : 'task_reopened',
+      targetType: 'task',
+      targetId: row.id,
+      summary: `${completed ? 'Ticked' : 'Unticked'} "${row.title}" on "${row.contract_title}"`,
+    });
 
     // Tell the boss when a task gets ticked off.
     if (completed) {
@@ -393,17 +547,25 @@ meRouter.post(
       const { rows } = await query(
         `SELECT 1 FROM tasks t
            JOIN task_assignments a ON a.task_id = t.id AND a.user_id = $2
-          WHERE t.id = $1 AND t.contract_id = $3`,
+          WHERE t.id = $1 AND t.contract_id = $3 AND t.deleted_at IS NULL`,
         [taskId, userId, contractId]
       );
       if (!rows.length) throw new ApiError(404, 'Task not found in your checklist');
     }
 
+    // A worker's note is for the office, not for the rest of the crew.
     await query(
-      `INSERT INTO task_feedback (contract_id, task_id, user_id, message)
-       VALUES ($1, $2, $3, $4)`,
+      `INSERT INTO task_feedback (contract_id, task_id, user_id, message, visibility)
+       VALUES ($1, $2, $3, $4, 'office')`,
       [contractId, taskId || null, userId, message]
     );
+
+    await logAudit(req, {
+      action: 'note_added',
+      targetType: 'contract',
+      targetId: contractId,
+      summary: `Left a note on "${contract.title}"`,
+    });
 
     // Let the boss know a note came in.
     notifyAdminsLater({
@@ -440,6 +602,7 @@ meRouter.post(
     const contractId = parseId(req.params.contractId, 'Contract');
 
     const contract = await assertAssigned(userId, contractId);
+    assertNotClosed(contract);
 
     await query(
       `UPDATE task_assignments a
@@ -453,9 +616,19 @@ meRouter.post(
       [contractId, userId]
     );
 
-    const { rows: taskRows } = await query('SELECT id FROM tasks WHERE contract_id = $1', [contractId]);
+    const { rows: taskRows } = await query(
+      'SELECT id FROM tasks WHERE contract_id = $1 AND deleted_at IS NULL',
+      [contractId]
+    );
     for (const t of taskRows) await refreshTaskStatus(t.id);
     await refreshContractStatus(contractId, userId);
+
+    await logAudit(req, {
+      action: 'contract_completed',
+      targetType: 'contract',
+      targetId: contractId,
+      summary: `Marked their part of "${contract.title}" done`,
+    });
 
     // Let the boss know the worker finished their part.
     notifyAdminsLater({

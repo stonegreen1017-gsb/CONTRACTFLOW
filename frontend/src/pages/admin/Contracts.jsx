@@ -19,6 +19,7 @@ import { formatDate, STATUS_OPTIONS, statusLabel, todayISO } from '../../lib/for
 import { ScheduleConflicts } from '../../components/ScheduleConflicts.jsx';
 
 const emptyForm = {
+  clientId: '',
   clientName: '',
   title: '',
   description: '',
@@ -31,6 +32,7 @@ const emptyForm = {
 export default function Contracts() {
   const [contracts, setContracts] = useState([]);
   const [workers, setWorkers] = useState([]);
+  const [clients, setClients] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
@@ -41,6 +43,14 @@ export default function Contracts() {
   const [form, setForm] = useState(emptyForm);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+  // The planned day the form opened with, so a change can be told apart from
+  // an untouched field.
+  const [initialScheduled, setInitialScheduled] = useState('');
+
+  // Delete is undoable: the bar under the header offers the way back.
+  const [lastDeleted, setLastDeleted] = useState(null);
+  const [trash, setTrash] = useState(null); // null = not loaded yet
+  const [trashLoading, setTrashLoading] = useState(false);
 
   async function load() {
     setLoading(true);
@@ -60,7 +70,13 @@ export default function Contracts() {
     api('/users?role=worker')
       .then((d) => setWorkers(d.users))
       .catch(() => setWorkers([]));
+    api('/clients')
+      .then((d) => setClients(d.clients))
+      .catch(() => setClients([]));
   }, []);
+
+  // Deactivated accounts keep their history but cannot take new work.
+  const activeWorkers = workers.filter((w) => w.isActive !== false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -77,6 +93,7 @@ export default function Contracts() {
   function openCreate() {
     setEditing(null);
     setForm({ ...emptyForm, startDate: todayISO() });
+    setInitialScheduled('');
     setFormError('');
     setModalOpen(true);
   }
@@ -84,7 +101,8 @@ export default function Contracts() {
   function openEdit(contract) {
     setEditing(contract);
     setForm({
-      clientName: contract.clientName,
+      clientId: contract.clientId ? String(contract.clientId) : '',
+      clientName: contract.clientId ? '' : contract.clientName,
       title: contract.title,
       description: contract.description || '',
       startDate: contract.startDate || '',
@@ -92,6 +110,7 @@ export default function Contracts() {
       scheduledDate: contract.scheduledDate || '',
       assigneeIds: contract.assigneeIds || [],
     });
+    setInitialScheduled(contract.scheduledDate || '');
     setFormError('');
     setModalOpen(true);
   }
@@ -110,6 +129,10 @@ export default function Contracts() {
     setSaving(true);
     setFormError('');
     try {
+      if (!form.clientId && !form.clientName.trim()) {
+        setFormError('Pick a saved client or type a client name.');
+        return;
+      }
       // The due date the client was promised is a hard limit.
       if (form.startDate && form.dueDate && form.startDate > form.dueDate) {
         setFormError('The start date cannot be after the due date.');
@@ -124,16 +147,21 @@ export default function Contracts() {
         return;
       }
       const payload = {
-        clientName: form.clientName,
         title: form.title,
         description: form.description || null,
         startDate: form.startDate || null,
         dueDate: form.dueDate || null,
         assigneeIds: form.assigneeIds,
+        clientId: form.clientId ? Number(form.clientId) : null,
+        ...(form.clientId ? {} : { clientName: form.clientName.trim() }),
       };
-      // Only send the planned day when one was picked, so editing a contract
-      // never silently clears the dates already planned for its workers.
-      if (form.scheduledDate) payload.scheduledDate = form.scheduledDate;
+      // Send the planned day when the boss picked one, and also when the boss
+      // cleared a day that was already planned. An untouched field is left
+      // out, so saving a title never moves the crew's day by accident.
+      const planned = form.scheduledDate || '';
+      if (!editing || planned !== initialScheduled) {
+        payload.scheduledDate = planned || null;
+      }
       if (editing) {
         await api(`/contracts/${editing.id}`, { method: 'PATCH', body: payload });
       } else {
@@ -141,6 +169,7 @@ export default function Contracts() {
       }
       setModalOpen(false);
       await load();
+      setTrash(null);
     } catch (err) {
       setFormError(err.message);
     } finally {
@@ -149,12 +178,41 @@ export default function Contracts() {
   }
 
   async function handleDelete(contract) {
-    if (!window.confirm(`Delete "${contract.title}"? This also removes its tasks.`)) return;
+    if (!window.confirm(`Move "${contract.title}" to the undo bin? Its tasks go with it.`)) return;
     try {
-      await api(`/contracts/${contract.id}`, { method: 'DELETE' });
+      const res = await api(`/contracts/${contract.id}`, { method: 'DELETE' });
+      setLastDeleted({ id: res.id, title: res.title });
       await load();
+      setTrash(null);
     } catch (err) {
       setError(err.message);
+    }
+  }
+
+  async function restore(contractId) {
+    try {
+      await api(`/contracts/${contractId}/restore`, { method: 'POST' });
+      setLastDeleted(null);
+      await load();
+      setTrash(null);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function toggleTrash() {
+    if (trash) {
+      setTrash(null);
+      return;
+    }
+    setTrashLoading(true);
+    try {
+      const data = await api('/contracts/deleted');
+      setTrash(data.contracts);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setTrashLoading(false);
     }
   }
 
@@ -167,6 +225,26 @@ export default function Contracts() {
         </div>
         <Button onClick={openCreate}>+ New contract</Button>
       </div>
+
+      {lastDeleted && (
+        <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white">
+          <span className="min-w-0 truncate">Moved “{lastDeleted.title}” to the undo bin</span>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              onClick={() => restore(lastDeleted.id)}
+              className="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-slate-100"
+            >
+              Undo
+            </button>
+            <button
+              onClick={() => setLastDeleted(null)}
+              className="rounded-lg px-2 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-col gap-2 sm:flex-row">
         <Input
@@ -248,7 +326,12 @@ export default function Contracts() {
                 <Button variant="ghost" size="sm" onClick={() => openEdit(c)}>
                   Edit
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => handleDelete(c)} className="text-red-600 hover:bg-red-50">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleDelete(c)}
+                  className="text-red-600 hover:bg-red-50"
+                >
                   Delete
                 </Button>
               </div>
@@ -257,20 +340,77 @@ export default function Contracts() {
         </div>
       )}
 
+      <div className="border-t border-slate-200 pt-3">
+        <button
+          type="button"
+          onClick={toggleTrash}
+          className="text-xs font-medium text-slate-500 hover:text-slate-900"
+        >
+          {trashLoading
+            ? 'Loading deleted contracts…'
+            : trash
+              ? 'Hide recently deleted'
+              : 'Recently deleted'}
+        </button>
+
+        {trash && (
+          <div className="mt-2 space-y-2">
+            {trash.length === 0 ? (
+              <p className="text-xs text-slate-500">The undo bin is empty.</p>
+            ) : (
+              trash.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2 ring-1 ring-slate-200"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-slate-800">{c.title}</p>
+                    <p className="truncate text-xs text-slate-500">
+                      {c.clientName} · {c.taskCount} task{c.taskCount === 1 ? '' : 's'} ·
+                      deleted {formatDate(c.deletedAt)}
+                    </p>
+                  </div>
+                  <Button size="sm" variant="secondary" onClick={() => restore(c.id)}>
+                    Restore
+                  </Button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+
       <Modal
         open={modalOpen}
         title={editing ? 'Edit contract' : 'New contract'}
         onClose={() => setModalOpen(false)}
       >
         <form onSubmit={handleSave} className="space-y-4">
-          <Field label="Client name">
-            <Input
-              value={form.clientName}
-              onChange={(e) => setForm({ ...form, clientName: e.target.value })}
-              placeholder="e.g. Acme Ltd."
-              required
-            />
+          <Field
+            label="Client"
+            hint="Pick a saved client, or add a new name below."
+          >
+            <Select
+              value={form.clientId}
+              onChange={(e) => setForm({ ...form, clientId: e.target.value })}
+            >
+              <option value="">Type a new client name…</option>
+              {clients.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </Select>
           </Field>
+          {!form.clientId && (
+            <Field label="Client name">
+              <Input
+                value={form.clientName}
+                onChange={(e) => setForm({ ...form, clientName: e.target.value })}
+                placeholder="e.g. Acme Ltd."
+              />
+            </Field>
+          )}
           <Field label="Title">
             <Input
               value={form.title}
@@ -286,7 +426,7 @@ export default function Contracts() {
               placeholder="Scope, notes..."
             />
           </Field>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="Start date">
               <Input
                 type="date"
@@ -320,11 +460,11 @@ export default function Contracts() {
             <span className="mb-2 block text-sm font-medium text-slate-700">
               Assign workers <span className="font-normal text-slate-400">(optional)</span>
             </span>
-            {workers.length === 0 ? (
+            {activeWorkers.length === 0 ? (
               <p className="text-sm text-slate-500">No workers yet. Add workers first.</p>
             ) : (
               <div className="space-y-2">
-                {workers.map((w) => (
+                {activeWorkers.map((w) => (
                   <label
                     key={w.id}
                     className="flex cursor-pointer items-center gap-3 rounded-lg border border-slate-200 px-3 py-2.5 hover:bg-slate-50"
@@ -342,7 +482,7 @@ export default function Contracts() {
               </div>
             )}
             <p className="mt-2 text-xs text-slate-500">
-              Assigned workers are notified on WhatsApp and can accept the work from their page.
+              Assigned workers get a notification in the app and can accept the work from their page.
             </p>
             <div className="mt-2">
               <ScheduleConflicts

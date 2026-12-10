@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api } from '../../api/client.js';
+import { api, downloadFile } from '../../api/client.js';
 import { Button, Card, ErrorText, Field, Select, Spinner } from '../../components/ui.jsx';
-import { formatDate } from '../../lib/format.js';
+import { formatDate, formatDateTime, todayISO, parseDate } from '../../lib/format.js';
 
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -10,7 +10,7 @@ const MONTHS = [
 
 // The last 12 months, newest first, so older months can be reported on too.
 function recentMonths(count = 12) {
-  const now = new Date();
+  const now = parseDate(todayISO()) || new Date();
   const list = [];
   for (let i = 0; i < count; i += 1) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
@@ -175,13 +175,30 @@ const NOTE_COLUMNS = [
 ];
 
 export default function Reports() {
-  const todayBadge = new Date().toISOString().slice(0, 7);
+  const todayBadge = todayISO().slice(0, 7);
   const monthOptions = useMemo(() => recentMonths(12), []);
   const [month, setMonth] = useState(todayBadge);
   const [reload, setReload] = useState(0);
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [downloadError, setDownloadError] = useState('');
+  const [downloading, setDownloading] = useState('');
+  const [backupStatus, setBackupStatus] = useState(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupMessage, setBackupMessage] = useState('');
+
+  async function loadBackupStatus() {
+    try {
+      setBackupStatus(await api('/backups/status'));
+    } catch {
+      setBackupStatus(null);
+    }
+  }
+
+  useEffect(() => {
+    loadBackupStatus();
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -214,23 +231,55 @@ export default function Reports() {
     : [];
   const notes = report ? report.notes.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))) : [];
 
-  function download(format) {
-    const a = document.createElement('a');
-    a.href = `/api/reports/monthly/export?month=${encodeURIComponent(month)}&format=${format}`;
-    a.download = `ContractFlow-Monthly-Report-${month}.${format}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  // Downloads go through the API helper, so an expired session shows an error
+  // instead of saving an error page as a .pdf file.
+  async function download(format) {
+    setDownloadError('');
+    setDownloading(format);
+    try {
+      await downloadFile(
+        `/reports/monthly/export?month=${encodeURIComponent(month)}&format=${format}`,
+        `ContractFlow-Monthly-Report-${month}.${format}`
+      );
+    } catch (err) {
+      setDownloadError(err.message || 'Could not download the report');
+    } finally {
+      setDownloading('');
+    }
+  }
+
+  // Sends a copy off the server right now (when an upload target is set up).
+  async function sendOffsite() {
+    setBackupMessage('');
+    setBackupBusy(true);
+    try {
+      const res = await api('/backups/run', { method: 'POST' });
+      setBackupMessage(
+        res.offsite.ok
+          ? `A copy of ${res.fileName} was sent off-site.`
+          : res.offsite.attempted
+            ? `The copy could not be sent: ${res.offsite.error}`
+            : 'The backup was made on the server. No off-site copy is set up yet.'
+      );
+      await loadBackupStatus();
+    } catch (err) {
+      setBackupMessage(err.message || 'The backup failed');
+    } finally {
+      setBackupBusy(false);
+    }
   }
 
   // One click for the monthly save: all data in a single file.
-  function downloadBackup() {
-    const a = document.createElement('a');
-    a.href = '/api/backups/download';
-    a.download = '';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  async function downloadBackup() {
+    setDownloadError('');
+    setDownloading('backup');
+    try {
+      await downloadFile('/backups/download', `ContractFlow-backup-${month}.json.gz`);
+    } catch (err) {
+      setDownloadError(err.message || 'Could not download the backup');
+    } finally {
+      setDownloading('');
+    }
   }
 
   return (
@@ -256,28 +305,90 @@ export default function Reports() {
           </Button>
         </div>
         <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
-          <Button variant="secondary" disabled={loading} onClick={() => download('pdf')}>
-            Export PDF
+          <Button
+            variant="secondary"
+            disabled={loading || !!downloading}
+            onClick={() => download('pdf')}
+          >
+            {downloading === 'pdf' ? 'Preparing…' : 'Export PDF'}
           </Button>
-          <Button variant="secondary" disabled={loading} onClick={() => download('docx')}>
-            Export Word
+          <Button
+            variant="secondary"
+            disabled={loading || !!downloading}
+            onClick={() => download('docx')}
+          >
+            {downloading === 'docx' ? 'Preparing…' : 'Export Word'}
           </Button>
-          <Button variant="secondary" disabled={loading} onClick={() => download('xlsx')}>
-            Export Excel
+          <Button
+            variant="secondary"
+            disabled={loading || !!downloading}
+            onClick={() => download('xlsx')}
+          >
+            {downloading === 'xlsx' ? 'Preparing…' : 'Export Excel'}
           </Button>
         </div>
       </div>
 
-      <div className="flex flex-col gap-3 rounded-xl bg-white p-3 ring-1 ring-slate-200 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <p className="text-sm font-medium text-slate-900">Data backup</p>
-          <p className="text-xs text-slate-500">All data in one file. Save a copy when you collect the report.</p>
+      <div className="space-y-3 rounded-xl bg-white p-3 ring-1 ring-slate-200">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-medium text-slate-900">Data backup</p>
+            <p className="text-xs text-slate-500">
+              {backupStatus
+                ? backupStatus.offsiteConfigured
+                  ? 'A copy is sent off-site after every backup.'
+                  : 'No off-site copy is set up yet. A file on the server is lost if the server is replaced.'
+                : 'Checking the backup setting…'}
+            </p>
+            {backupStatus?.runs?.[0] && (
+              <p className="mt-1 text-xs text-slate-500">
+                Last run {formatDateTime(backupStatus.runs[0].createdAt)} ·{' '}
+                {backupStatus.runs[0].offsite === 'sent'
+                  ? 'off-site copy sent'
+                  : backupStatus.runs[0].offsite === 'failed'
+                    ? 'off-site copy failed'
+                    : 'server copy only'}
+              </p>
+            )}
+            {backupStatus && !backupStatus.alertsConfigured && (
+              <p className="mt-1 text-xs text-amber-700">
+                No alert webhook is set, so a failed backup is only visible here.
+              </p>
+            )}
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
+            <Button
+              variant="secondary"
+              onClick={loadBackupStatus}
+              disabled={backupBusy}
+            >
+              Refresh
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={downloadBackup}
+              disabled={!!downloading || backupBusy}
+            >
+              {downloading === 'backup' ? 'Preparing…' : 'Download backup'}
+            </Button>
+            <Button onClick={sendOffsite} disabled={backupBusy}>
+              {backupBusy ? 'Sending…' : 'Back up now'}
+            </Button>
+          </div>
         </div>
-        <Button variant="secondary" onClick={downloadBackup} className="w-full sm:w-auto">
-          Download backup
-        </Button>
+        {backupMessage && (
+          <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700 ring-1 ring-slate-200">
+            {backupMessage}
+          </p>
+        )}
+        {backupStatus?.runs?.[0]?.error && (
+          <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700 ring-1 ring-red-200">
+            Last error: {backupStatus.runs[0].error}
+          </p>
+        )}
       </div>
 
+      <ErrorText>{downloadError}</ErrorText>
       <ErrorText>{error}</ErrorText>
 
       {loading ? (

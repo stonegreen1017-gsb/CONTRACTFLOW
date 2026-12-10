@@ -7,10 +7,12 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { config } from './config.js';
+import { query } from './db/index.js';
 import { authRouter } from './routes/auth.js';
 import { meRouter } from './routes/me.js';
 import { usersRouter } from './routes/users.js';
 import { contractsRouter } from './routes/contracts.js';
+import { clientsRouter } from './routes/clients.js';
 import { tasksRouter } from './routes/tasks.js';
 import { dashboardRouter } from './routes/dashboard.js';
 import { calendarRouter } from './routes/calendar.js';
@@ -34,11 +36,34 @@ export function createApp() {
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 
-  app.get('/api/health', (_req, res) => res.json({ ok: true, time: new Date().toISOString() }));
+  // The app does not use the camera, the microphone or the location.
+  app.use((_req, res, next) => {
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+
+  // API answers are private and must not sit in a browser or proxy cache.
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  // A health check that really checks the database: a process that cannot read
+  // data must not be reported as healthy.
+  app.get('/api/health', async (_req, res) => {
+    try {
+      await query('SELECT 1');
+      res.json({ ok: true, db: 'ok', time: new Date().toISOString(), tz: config.businessTz });
+    } catch (err) {
+      console.error('[health] database check failed:', err?.message || err);
+      res.status(503).json({ ok: false, db: 'down', error: 'Database unavailable' });
+    }
+  });
 
   app.use('/api/auth', authRouter);
   app.use('/api/me', meRouter);
   app.use('/api/users', usersRouter);
+  app.use('/api/clients', clientsRouter);
   app.use('/api/contracts', contractsRouter);
   app.use('/api/tasks', tasksRouter);
   app.use('/api/dashboard', dashboardRouter);

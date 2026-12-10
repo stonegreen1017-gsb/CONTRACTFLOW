@@ -15,6 +15,20 @@ export const usersRouter = Router();
 // Everything below is admin-only.
 usersRouter.use(requireAuth, requireRole('admin'), csrfProtect);
 
+// The office must always keep one way in. A second admin may be removed, the
+// last active admin may not.
+async function assertNotLastAdmin(id) {
+  const { rows } = await query('SELECT role, is_active FROM users WHERE id = $1', [id]);
+  const user = rows[0];
+  if (!user || user.role !== 'admin' || !user.is_active) return;
+  const { rows: others } = await query(
+    `SELECT COUNT(*)::int AS n FROM users
+      WHERE role = 'admin' AND is_active = TRUE AND id <> $1`,
+    [id]
+  );
+  if (others[0].n === 0) throw new ApiError(400, 'There must be at least one active admin.');
+}
+
 // List users (optionally filtered by role).
 usersRouter.get(
   '/',
@@ -134,6 +148,11 @@ usersRouter.patch(
     const { rows: existingRows } = await query('SELECT * FROM users WHERE id = $1', [id]);
     const existing = existingRows[0];
     if (!existing) throw new ApiError(404, 'User not found');
+    // The same rule as the Deactivate button: never lock yourself out here.
+    if (id === req.user.id && body.isActive === false) {
+      throw new ApiError(400, 'You cannot deactivate your own account');
+    }
+    if (body.isActive === false) await assertNotLastAdmin(id);
 
     const countryCode = body.countryCode ?? existing.country_code ?? '+1';
     const phone =
@@ -212,6 +231,7 @@ usersRouter.post(
   asyncHandler(async (req, res) => {
     const id = parseId(req.params.id, 'User');
     if (id === req.user.id) throw new ApiError(400, 'You cannot deactivate your own account');
+    await assertNotLastAdmin(id);
     const { rows } = await query(
       'UPDATE users SET is_active = FALSE, updated_at = now() WHERE id = $1 RETURNING *',
       [id]

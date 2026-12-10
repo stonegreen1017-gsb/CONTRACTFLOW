@@ -25,6 +25,15 @@ body {
   padding-bottom: env(safe-area-inset-bottom);
 }
 
+/* The office has more tabs than a narrow phone can show; the row scrolls but
+   must not show a scrollbar across the bottom of the screen. */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Prevent iOS zoom on focus by keeping inputs >= 16px */
 input,
 select,

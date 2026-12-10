@@ -19,10 +19,26 @@ const CATEGORY_ACTIONS = {
     'contract_closed',
     'contract_reopened',
     'contract_deleted',
+    'contract_restored',
     'contract_assignments_changed',
   ],
-  task: ['task_created', 'task_updated', 'task_deleted', 'task_assignments_changed'],
-  backup: ['backup_downloaded'],
+  task: [
+    'task_created',
+    'task_updated',
+    'task_deleted',
+    'task_restored',
+    'task_assignments_changed',
+  ],
+  // What the crew did with the work, and the notes on it.
+  work: [
+    'task_completed',
+    'task_reopened',
+    'contract_accepted',
+    'contract_completed',
+    'note_added',
+  ],
+  client: ['client_created', 'client_updated', 'client_deleted', 'clients_imported'],
+  backup: ['backup_downloaded', 'backup_sent'],
 };
 
 function number(value, fallback, min, max) {

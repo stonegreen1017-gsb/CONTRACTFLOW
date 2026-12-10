@@ -11,6 +11,7 @@ import { parseId } from '../lib/params.js';
 import { checkInsideContract } from '../lib/serialize.js';
 import { loadContractDetail } from './contracts.js';
 import { logAudit } from '../lib/audit.js';
+import { assertActiveWorkers } from '../lib/assignees.js';
 
 export const tasksRouter = Router();
 
@@ -19,7 +20,12 @@ tasksRouter.use(requireAuth, requireRole('admin'), csrfProtect);
 
 async function getTaskOr404(rawId) {
   const taskId = parseId(rawId, 'Task');
-  const { rows } = await query('SELECT * FROM tasks WHERE id = $1', [taskId]);
+  const { rows } = await query(
+    `SELECT t.* FROM tasks t
+       JOIN contracts c ON c.id = t.contract_id AND c.deleted_at IS NULL
+      WHERE t.id = $1 AND t.deleted_at IS NULL`,
+    [taskId]
+  );
   if (!rows[0]) throw new ApiError(404, 'Task not found');
   return rows[0];
 }
@@ -45,7 +51,7 @@ tasksRouter.patch(
     // A task may not fall due outside the contract's own start / due window.
     if (body.dueDate !== undefined) {
       const { rows } = await query(
-        'SELECT start_date, due_date FROM contracts WHERE id = $1',
+        'SELECT start_date, due_date FROM contracts WHERE id = $1 AND deleted_at IS NULL',
         [task.contract_id]
       );
       checkInsideContract(
@@ -85,19 +91,54 @@ tasksRouter.patch(
   })
 );
 
-// Delete a task.
+// Delete a task. Like a contract, this is an undo: the row stays, hidden.
 tasksRouter.delete(
   '/:id',
   asyncHandler(async (req, res) => {
     const task = await getTaskOr404(req.params.id);
-    await query('DELETE FROM tasks WHERE id = $1', [task.id]);
+    await query('UPDATE tasks SET deleted_at = now(), updated_at = now() WHERE id = $1', [task.id]);
     await refreshTaskAndContract(task.contract_id, null, req.user.id);
     const detail = await loadContractDetail(task.contract_id);
     await logAudit(req, {
       action: 'task_deleted',
       targetType: 'task',
       targetId: task.id,
-      summary: `Deleted work item "${task.title}" from contract "${detail.contract.title}"`,
+      summary: `Moved work item "${task.title}" on "${detail.contract.title}" to the undo bin`,
+    });
+    // The page offers "Undo" straight after the delete.
+    res.json({ ...detail, deletedTaskId: task.id });
+  })
+);
+
+// Put a deleted work item back.
+tasksRouter.post(
+  '/:id/restore',
+  asyncHandler(async (req, res) => {
+    const taskId = parseId(req.params.id, 'Task');
+    const { rows } = await query(
+      `UPDATE tasks SET deleted_at = NULL, updated_at = now()
+        WHERE id = $1 AND deleted_at IS NOT NULL
+        RETURNING *`,
+      [taskId]
+    );
+    const task = rows[0];
+    if (!task) throw new ApiError(404, 'That work item is not in the undo bin');
+
+    // A work item cannot come back while its contract is still in the bin.
+    const { rows: cRows } = await query(
+      'SELECT 1 FROM contracts WHERE id = $1 AND deleted_at IS NULL',
+      [task.contract_id]
+    );
+    if (!cRows.length) {
+      throw new ApiError(404, 'Restore the contract first, then its work item.');
+    }
+    await refreshTaskAndContract(task.contract_id, task.id, req.user.id);
+    const detail = await loadContractDetail(task.contract_id);
+    await logAudit(req, {
+      action: 'task_restored',
+      targetType: 'task',
+      targetId: task.id,
+      summary: `Restored work item "${task.title}" on "${detail.contract.title}"`,
     });
     res.json(detail);
   })
@@ -113,6 +154,7 @@ tasksRouter.put(
   asyncHandler(async (req, res) => {
     const task = await getTaskOr404(req.params.id);
     const { userIds } = assignSchema.parse(req.body);
+    await assertActiveWorkers(userIds);
 
     const newlyAssigned = await withTransaction(async (client) => {
       // Existing assignments that will be removed

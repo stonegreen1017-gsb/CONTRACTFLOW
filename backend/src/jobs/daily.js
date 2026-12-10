@@ -2,6 +2,7 @@
 // Run in-process by the scheduler, or on demand with `npm run cron:daily`.
 import { query } from '../db/index.js';
 import { notify, alreadyNotifiedToday } from '../lib/notifications.js';
+import { TODAY_SQL } from '../lib/serialize.js';
 
 // Tasks that are past due and still open -> remind each assignee who hasn't ticked.
 async function notifyOverdue() {
@@ -14,9 +15,11 @@ async function notifyOverdue() {
        JOIN task_assignments a ON a.task_id = t.id
        JOIN users u ON u.id = a.user_id
       WHERE a.is_completed = FALSE
+        AND t.deleted_at IS NULL
+        AND c.deleted_at IS NULL
         AND t.status <> 'completed'
         AND t.due_date IS NOT NULL
-        AND t.due_date < CURRENT_DATE
+        AND t.due_date < ${TODAY_SQL}
         AND u.is_active = TRUE`
   );
 
@@ -57,8 +60,10 @@ async function notifyDueSoon() {
        JOIN task_assignments a ON a.task_id = t.id
        JOIN users u ON u.id = a.user_id
       WHERE a.is_completed = FALSE
+        AND t.deleted_at IS NULL
+        AND c.deleted_at IS NULL
         AND t.status <> 'completed'
-        AND t.due_date = CURRENT_DATE + 1
+        AND t.due_date = ${TODAY_SQL} + 1
         AND u.is_active = TRUE`
   );
 
@@ -88,10 +93,23 @@ async function notifyDueSoon() {
   return sent;
 }
 
+// In-app notifications and the WhatsApp log are housekeeping, not history: old
+// rows are dropped so the tables stay small. Audit entries are never deleted.
+export async function cleanupOldRows() {
+  const app = await query(
+    `DELETE FROM app_notifications WHERE created_at < now() - interval '180 days'`
+  );
+  const log = await query(
+    `DELETE FROM notifications_log WHERE created_at < now() - interval '180 days'`
+  );
+  return { appNotifications: app.rowCount, notificationLog: log.rowCount };
+}
+
 export async function runDailyChecks() {
   const overdue = await notifyOverdue();
   const dueSoon = await notifyDueSoon();
-  const result = { overdue, dueSoon };
+  const cleaned = await cleanupOldRows();
+  const result = { overdue, dueSoon, cleaned };
   console.log(`[cron] daily checks done ${JSON.stringify(result)}`);
   return result;
 }

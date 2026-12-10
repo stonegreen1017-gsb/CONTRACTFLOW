@@ -3,6 +3,8 @@ import { api } from '../../api/client.js';
 import { Button, EmptyState, ErrorText, Select, Spinner } from '../../components/ui.jsx';
 import { formatDateTime } from '../../lib/format.js';
 
+const PAGE = 100;
+
 const CATEGORIES = [
   { value: '', label: 'All changes' },
   { value: 'signin', label: 'Sign-ins' },
@@ -10,6 +12,8 @@ const CATEGORIES = [
   { value: 'user', label: 'Accounts' },
   { value: 'contract', label: 'Contracts' },
   { value: 'task', label: 'Work items' },
+  { value: 'work', label: 'Work by the crew' },
+  { value: 'client', label: 'Clients' },
   { value: 'backup', label: 'Backups' },
 ];
 
@@ -27,12 +31,25 @@ const ACTION_LABELS = {
   contract_closed: 'Closed',
   contract_reopened: 'Reopened',
   contract_deleted: 'Deleted',
+  contract_restored: 'Restored',
   contract_assignments_changed: 'Workers',
   task_created: 'New work item',
   task_updated: 'Work item edit',
   task_deleted: 'Work item deleted',
+  task_restored: 'Work item restored',
   task_assignments_changed: 'Workers',
+  // What the crew did.
+  task_completed: 'Task ticked',
+  task_reopened: 'Task unticked',
+  contract_accepted: 'Accepted',
+  contract_completed: 'Part done',
+  note_added: 'Note',
+  client_created: 'New client',
+  client_updated: 'Client edit',
+  client_deleted: 'Client deleted',
+  clients_imported: 'Clients linked',
   backup_downloaded: 'Backup',
+  backup_sent: 'Backup sent',
 };
 
 function actionTone(action) {
@@ -51,6 +68,9 @@ function actionTone(action) {
   if (action.startsWith('user') || action === 'password_changed') {
     return 'bg-amber-50 text-amber-700 ring-amber-200';
   }
+  if (action.startsWith('client')) {
+    return 'bg-indigo-50 text-indigo-700 ring-indigo-200';
+  }
   return 'bg-slate-100 text-slate-600 ring-slate-200';
 }
 
@@ -61,14 +81,23 @@ export default function Activity() {
   const [entries, setEntries] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+
+  async function fetchPage(offset, append) {
+    const data = await api(
+      `/audit?limit=${PAGE}&offset=${offset}&category=${encodeURIComponent(category)}`
+    );
+    setEntries((prev) => (append ? [...prev, ...data.entries] : data.entries));
+    setTotal(data.total);
+  }
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
-    api(`/audit?limit=200&category=${encodeURIComponent(category)}`)
+    api(`/audit?limit=${PAGE}&offset=0&category=${encodeURIComponent(category)}`)
       .then((data) => {
         if (!active) return;
         setEntries(data.entries);
@@ -85,12 +114,23 @@ export default function Activity() {
     };
   }, [category, reload]);
 
+  async function loadOlder() {
+    setLoadingMore(true);
+    try {
+      await fetchPage(entries.length, true);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-lg font-semibold text-slate-900">Change log</h1>
         <p className="text-sm text-slate-500">
-          Who signed in, and what each person changed. Newest first.
+          Who signed in, what each person changed, and the work the crew did. Newest first.
         </p>
       </div>
 
@@ -109,7 +149,11 @@ export default function Activity() {
           <span className="text-xs text-slate-500">
             {total} {total === 1 ? 'entry' : 'entries'}
           </span>
-          <Button variant="secondary" onClick={() => setReload((n) => n + 1)} disabled={loading}>
+          <Button
+            variant="secondary"
+            onClick={() => setReload((n) => n + 1)}
+            disabled={loading}
+          >
             Refresh
           </Button>
         </div>
@@ -153,9 +197,17 @@ export default function Activity() {
               </li>
             ))}
           </ul>
-          <p className="text-xs text-slate-500">
-            Showing the latest {entries.length} of {total}.
-          </p>
+
+          <div className="flex flex-col items-center gap-2 sm:flex-row sm:justify-between">
+            <p className="text-xs text-slate-500">
+              Showing {entries.length} of {total}.
+            </p>
+            {entries.length < total && (
+              <Button variant="secondary" onClick={loadOlder} disabled={loadingMore}>
+                {loadingMore ? 'Loading…' : 'Load older changes'}
+              </Button>
+            )}
+          </div>
         </>
       )}
     </div>

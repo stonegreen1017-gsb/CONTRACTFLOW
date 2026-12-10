@@ -219,3 +219,70 @@ CREATE TABLE IF NOT EXISTS app_notifications (
 
 CREATE INDEX IF NOT EXISTS idx_appnotif_user   ON app_notifications(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_appnotif_unread ON app_notifications(user_id) WHERE read_at IS NULL;
+
+-- ------------------------------------------------------------------
+-- clients  (the people the office works for)
+--
+-- A contract keeps the client name it was written with, so old paperwork
+-- reads the same. `contracts.client_id` links the work to the client record
+-- for the site address, the contact and the job history.
+-- ------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS clients (
+  id         SERIAL PRIMARY KEY,
+  name       TEXT NOT NULL,
+  phone      TEXT,
+  email      TEXT,
+  address    TEXT,
+  notes      TEXT,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_clients_name ON clients(lower(name));
+
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_contracts_client ON contracts(client_id);
+
+-- ------------------------------------------------------------------
+-- Undo for deletes.
+--
+-- Deleting a contract or a work item only sets `deleted_at`; the rows and
+-- their notes stay, so the office can restore them. Every list and count
+-- must add "deleted_at IS NULL".
+-- ------------------------------------------------------------------
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE tasks     ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_contracts_deleted ON contracts(deleted_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_deleted     ON tasks(deleted_at);
+
+-- ------------------------------------------------------------------
+-- Note privacy.
+--
+-- 'office' = only the person who wrote it and the admin can read it.
+-- 'all'    = every worker on the contract can read it (an office note).
+-- ------------------------------------------------------------------
+ALTER TABLE task_feedback ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'office';
+DO $$ BEGIN
+  ALTER TABLE task_feedback ADD CONSTRAINT task_feedback_visibility_check
+    CHECK (visibility IN ('office', 'all'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- ------------------------------------------------------------------
+-- backup_runs  (what the nightly backup did, and whether the off-site copy
+-- left the server). The admin page reads the last few rows.
+-- ------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS backup_runs (
+  id         BIGSERIAL PRIMARY KEY,
+  kind       TEXT NOT NULL DEFAULT 'nightly',   -- nightly | manual
+  file_name  TEXT NOT NULL,
+  bytes      INTEGER,
+  rows_total INTEGER,
+  local_ok   BOOLEAN NOT NULL DEFAULT FALSE,
+  offsite_ok BOOLEAN NOT NULL DEFAULT FALSE,
+  offsite    TEXT,                              -- 'sent' | 'not configured' | 'failed'
+  error      TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_backup_runs_created ON backup_runs(created_at DESC);
