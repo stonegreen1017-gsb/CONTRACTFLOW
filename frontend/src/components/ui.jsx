@@ -92,6 +92,8 @@ export function ProgressBar({ percent }) {
 
 export function Modal({ open, title, onClose, children, footer }) {
   const panelRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   // Escape closes the dialog, focus moves into it, Tab stays inside it, and
   // the page behind gets the focus back when the dialog closes.
@@ -100,7 +102,7 @@ export function Modal({ open, title, onClose, children, footer }) {
     const previous = document.activeElement;
     const onKey = (event) => {
       if (event.key === 'Escape') {
-        onClose?.();
+        onCloseRef.current?.();
         return;
       }
       if (event.key !== 'Tab' || !panelRef.current) return;
@@ -125,7 +127,7 @@ export function Modal({ open, title, onClose, children, footer }) {
       clearTimeout(focusTimer);
       previous?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
   return (
