@@ -121,7 +121,12 @@ export function Modal({ open, title, onClose, children, footer }) {
       }
     };
     document.addEventListener('keydown', onKey);
-    const focusTimer = setTimeout(() => panelRef.current?.focus(), 0);
+    const focusTimer = setTimeout(() => {
+      const firstField = panelRef.current?.querySelector(
+        'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled])'
+      );
+      (firstField || panelRef.current)?.focus();
+    }, 0);
     return () => {
       document.removeEventListener('keydown', onKey);
       clearTimeout(focusTimer);
