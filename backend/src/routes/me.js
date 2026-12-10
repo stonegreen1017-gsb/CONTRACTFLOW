@@ -12,6 +12,7 @@ import {
 } from '../lib/serialize.js';
 import { refreshTaskStatus, refreshContractStatus } from '../lib/progress.js';
 import { notifyAdminsLater } from '../lib/notifications.js';
+import { notifyAdminsLater as notifyAdminsInAppLater, shortText } from '../lib/app-notify.js';
 import { parseId } from '../lib/params.js';
 import { hashPassword, verifyPassword } from '../utils/password.js';
 import { logAudit } from '../lib/audit.js';
@@ -286,6 +287,14 @@ meRouter.post(
         clientName: contract.client_name,
       },
     });
+    notifyAdminsInAppLater({
+      kind: 'contract_accepted',
+      title: 'Work accepted',
+      body: `${req.user.name} accepted "${contract.title}" (${contract.client_name})`,
+      link: `/admin/contracts/${contractId}`,
+      relatedType: 'contract',
+      relatedId: contractId,
+    });
 
     res.json(await loadWorkerDetail(userId, contractId));
   })
@@ -348,6 +357,15 @@ meRouter.patch(
           remaining: remRows[0]?.remaining ?? 0,
         },
       });
+      const remaining = remRows[0]?.remaining ?? 0;
+      notifyAdminsInAppLater({
+        kind: 'task_completed',
+        title: `${req.user.name} finished a task`,
+        body: `"${row.title}" on ${row.contract_title} (${row.client_name}) · ${remaining} left`,
+        link: `/admin/contracts/${row.contract_id}`,
+        relatedType: 'task',
+        relatedId: row.id,
+      });
     }
 
     res.json(await loadWorkerDetail(userId, row.contract_id));
@@ -399,6 +417,14 @@ meRouter.post(
         clientName: contract.client_name,
       },
     });
+    notifyAdminsInAppLater({
+      kind: 'feedback_received',
+      title: `${req.user.name} left a note`,
+      body: `${shortText(message)} — ${contract.title}`,
+      link: `/admin/contracts/${contractId}`,
+      relatedType: 'contract',
+      relatedId: contractId,
+    });
 
     res.status(201).json(await loadWorkerDetail(userId, contractId));
   })
@@ -441,6 +467,14 @@ meRouter.post(
         contractTitle: contract.title,
         clientName: contract.client_name,
       },
+    });
+    notifyAdminsInAppLater({
+      kind: 'contract_completed',
+      title: `${req.user.name} finished their part`,
+      body: `All their tasks are done on "${contract.title}" (${contract.client_name})`,
+      link: `/admin/contracts/${contractId}`,
+      relatedType: 'contract',
+      relatedId: contractId,
     });
 
     res.json(await loadWorkerDetail(userId, contractId));

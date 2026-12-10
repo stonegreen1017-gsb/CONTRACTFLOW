@@ -6,6 +6,7 @@ import { csrfProtect } from '../middleware/csrf.js';
 import { asyncHandler, ApiError } from '../middleware/error.js';
 import { refreshTaskAndContract } from '../lib/progress.js';
 import { notifyLater, isoDate } from '../lib/notifications.js';
+import { notifyUserLater } from '../lib/app-notify.js';
 import { parseId } from '../lib/params.js';
 import { checkInsideContract } from '../lib/serialize.js';
 import { loadContractDetail } from './contracts.js';
@@ -149,6 +150,17 @@ tasksRouter.put(
           clientName: detail.contract.clientName,
           dueDate: isoDate(task.due_date),
         },
+      });
+      notifyUserLater({
+        userId,
+        kind: 'task_assigned',
+        title: 'New task assigned to you',
+        body: `"${task.title}" on ${detail.contract.title}${
+          task.due_date ? ` · due ${isoDate(task.due_date)}` : ''
+        }`,
+        link: `/my-work/${task.contract_id}`,
+        relatedType: 'task',
+        relatedId: task.id,
       });
     }
     await logAudit(req, {

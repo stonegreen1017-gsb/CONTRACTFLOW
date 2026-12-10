@@ -197,3 +197,25 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_action  ON audit_log(action);
+
+-- ------------------------------------------------------------------
+-- app_notifications  (the in-app bell: history per person)
+--
+-- Each row belongs to one person. `read_at` is NULL until they open it, which
+-- is what makes a new line stand out in the list.
+-- ------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS app_notifications (
+  id           BIGSERIAL PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind         TEXT NOT NULL,        -- contract_assigned | task_assigned | ...
+  title        TEXT NOT NULL,
+  body         TEXT,
+  link         TEXT,                 -- in-app page to open
+  related_type TEXT,
+  related_id   INTEGER,
+  read_at      TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_appnotif_user   ON app_notifications(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_appnotif_unread ON app_notifications(user_id) WHERE read_at IS NULL;

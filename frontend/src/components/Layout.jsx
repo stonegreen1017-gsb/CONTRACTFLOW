@@ -2,6 +2,12 @@ import { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 import { ChangePasswordModal } from './ChangePassword.jsx';
+import {
+  NotificationBell,
+  NotificationPanel,
+  NotificationToasts,
+  useNotifications,
+} from './Notifications.jsx';
 
 function Icon({ path }) {
   return (
@@ -44,7 +50,15 @@ export function Layout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const [bellOpen, setBellOpen] = useState(false);
+  const feed = useNotifications();
   const items = navItems(user?.role);
+
+  function openFromToast(item) {
+    if (!item.isRead) feed.markRead([item.id]);
+    feed.dismissToast(item.id);
+    if (item.link) navigate(item.link);
+  }
 
   async function handleLogout() {
     await logout();
@@ -55,14 +69,19 @@ export function Layout() {
     <div className="min-h-full lg:flex">
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-slate-200 bg-white px-3 py-5 lg:flex">
-        <div className="flex items-center gap-2 px-2">
-          <span className="grid h-9 w-9 place-items-center rounded-lg bg-slate-900 text-sm font-bold text-white">
-            CF
-          </span>
-          <div className="leading-tight">
-            <p className="text-sm font-semibold text-slate-900">ContractFlow</p>
-            <p className="text-xs text-slate-500">{user?.role === 'admin' ? 'Office' : 'Worker'}</p>
+        <div className="flex items-center justify-between gap-2 px-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-slate-900 text-sm font-bold text-white">
+              CF
+            </span>
+            <div className="min-w-0 leading-tight">
+              <p className="truncate text-sm font-semibold text-slate-900">ContractFlow</p>
+              <p className="truncate text-xs text-slate-500">
+                {user?.role === 'admin' ? 'Office' : 'Worker'}
+              </p>
+            </div>
           </div>
+          <NotificationBell unread={feed.unread} onClick={() => setBellOpen(true)} />
         </div>
 
         <nav className="mt-6 flex flex-col gap-1">
@@ -118,6 +137,7 @@ export function Layout() {
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1">
+              <NotificationBell unread={feed.unread} onClick={() => setBellOpen(true)} />
               <button
                 onClick={() => setPasswordOpen(true)}
                 className="rounded-lg px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
@@ -159,7 +179,21 @@ export function Layout() {
         </nav>
       </div>
 
+      <NotificationToasts
+        toasts={feed.toasts}
+        onOpen={openFromToast}
+        onClose={feed.dismissToast}
+      />
+
       <ChangePasswordModal open={passwordOpen} onClose={() => setPasswordOpen(false)} />
+      <NotificationPanel
+        open={bellOpen}
+        onClose={() => setBellOpen(false)}
+        items={feed.items}
+        unread={feed.unread}
+        loading={feed.loading}
+        markRead={feed.markRead}
+      />
     </div>
   );
 }

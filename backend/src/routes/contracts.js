@@ -15,6 +15,7 @@ import {
 } from '../lib/serialize.js';
 import { refreshContractStatus, refreshTaskStatus } from '../lib/progress.js';
 import { notifyLater, isoDate } from '../lib/notifications.js';
+import { notifyUserLater } from '../lib/app-notify.js';
 import { parseId } from '../lib/params.js';
 import { logAudit } from '../lib/audit.js';
 
@@ -111,6 +112,19 @@ async function notifyAssignedWorkers(contract, userIds, scheduledDate) {
         startDate: isoDate(contract.startDate),
         dueDate: isoDate(contract.dueDate),
       },
+    });
+
+    // Same news inside the app, where it pops up for the worker.
+    notifyUserLater({
+      userId,
+      kind: 'contract_assigned',
+      title: 'New work assigned to you',
+      body: `${contract.clientName} — ${contract.title}${
+        scheduledDate ? ` · planned for ${isoDate(scheduledDate)}` : ''
+      }`,
+      link: `/my-work/${contract.id}`,
+      relatedType: 'contract',
+      relatedId: contract.id,
     });
   }
 }
@@ -658,6 +672,17 @@ contractsRouter.post(
           clientName: detail.contract.clientName,
           dueDate: isoDate(body.dueDate),
         },
+      });
+      notifyUserLater({
+        userId,
+        kind: 'task_assigned',
+        title: 'New task assigned to you',
+        body: `"${task.title}" on ${detail.contract.title}${
+          body.dueDate ? ` · due ${isoDate(body.dueDate)}` : ''
+        }`,
+        link: `/my-work/${contractId}`,
+        relatedType: 'task',
+        relatedId: task.id,
       });
     }
 
